@@ -288,8 +288,7 @@ class SSHConsoleConn(BaseConsoleConn):
             self.login_stage_2(username=self.username,
                                password=self.password,
                                menu_port=self.menu_port,
-                               pri_prompt_terminator=r".*login",
-                               defer_on_bootloader=True)
+                               pri_prompt_terminator=r".*login")
             if getattr(self, "_bootloader_deferred", False):
                 # login_stage_2() saw a bootloader/boot banner on the DUT serial line
                 # after selecting the menu port and stopped before sending any DUT-side
@@ -338,8 +337,7 @@ class SSHConsoleConn(BaseConsoleConn):
             password = self.sonic_password[i]
             try:
                 self.login_stage_2(username=self.sonic_username,
-                                   password=password,
-                                   defer_on_bootloader=True)
+                                   password=password)
             except NetMikoAuthenticationException as e:
                 if i == len(self.sonic_password) - 1:
                     raise DutLoginFailed(str(e)) from e
@@ -511,8 +509,7 @@ class SSHConsoleConn(BaseConsoleConn):
                       username_pattern=LOGIN_USERNAME_PATTERN,
                       pwd_pattern=LOGIN_PWD_PATTERN,
                       delay_factor=None,
-                      max_loops=DEFAULT_LOGIN_MAX_LOOPS,
-                      defer_on_bootloader=False
+                      max_loops=DEFAULT_LOGIN_MAX_LOOPS
                       ):
         """
         Perform a stage_2 login
@@ -526,8 +523,6 @@ class SSHConsoleConn(BaseConsoleConn):
         menu_port_sent = False
         user_sent = False
         password_sent = False
-        if defer_on_bootloader:
-            self._bootloader_deferred = False
         while i <= max_loops:
             try:
                 if menu_port and not menu_port_sent:
@@ -535,25 +530,7 @@ class SSHConsoleConn(BaseConsoleConn):
                     self.write_channel(str(self.menu_port) + self.RETURN)
                     menu_port_sent = True
 
-                # Read the DUT serial line. In defer_on_bootloader mode, observe it
-                # PASSIVELY over a few reads before the loop can send any wake-up CR:
-                # a single read can land in an autoboot countdown gap and miss a
-                # bootloader banner, and a premature CR counts as "hit any key to stop
-                # autoboot" and would trap the DUT. This mirrors _recover_to_login_prompt()
-                # (read first, classify, only then maybe nudge). Non-defer callers keep the
-                # original single read, so ordinary login timing is unchanged, and the reads
-                # feed the same `output` the username detection below uses so a real
-                # login/username prompt is still handled normally.
-                if defer_on_bootloader and not user_sent:
-                    output = ""
-                    for _ in range(PROBE_READ_COUNT):
-                        output += self.read_channel()
-                        if (BOOTLOADER_BANNER_RE.search(return_msg + output)
-                                or re.search(username_pattern, output, flags=re.I)):
-                            break
-                        time.sleep(READ_INTERVAL_S * delay_factor)
-                else:
-                    output = self.read_channel()
+                output = self.read_channel()
                 return_msg += output
 
                 # Search for username pattern / send username
@@ -594,15 +571,6 @@ class SSHConsoleConn(BaseConsoleConn):
                 # Only send blank CR to wake up terminal when still waiting for username prompt;
                 # once username has been sent, stop sending CRs so no empty password arrives before 'Password:' prompt
                 if not user_sent:
-                    if defer_on_bootloader and BOOTLOADER_BANNER_RE.search(return_msg):
-                        # A bootloader/boot banner is on the DUT serial line: do NOT send
-                        # the wake-up CR -- it counts as "hit any key to stop autoboot"
-                        # and would trap the DUT. Signal the caller to defer login.
-                        self.logger.warning(
-                            "Console is in a bootloader/boot stage; deferring login to "
-                            "avoid aborting autoboot")
-                        self._bootloader_deferred = True
-                        return return_msg
                     self.write_channel(self.RETURN)
                 time.sleep(READ_INTERVAL_S * delay_factor)
                 i += 1
@@ -612,12 +580,6 @@ class SSHConsoleConn(BaseConsoleConn):
                 raise NetMikoAuthenticationException(msg)
 
         # Last try to see if we already logged in
-        if defer_on_bootloader and BOOTLOADER_BANNER_RE.search(return_msg):
-            self.logger.warning(
-                "Console is in a bootloader/boot stage; deferring login to avoid "
-                "aborting autoboot")
-            self._bootloader_deferred = True
-            return return_msg
         self.write_channel(self.RETURN)
         time.sleep(READ_INTERVAL_S * delay_factor)
         output = self.read_channel()

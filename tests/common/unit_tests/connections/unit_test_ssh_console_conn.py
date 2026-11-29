@@ -233,46 +233,6 @@ def test_session_preparation_defers_login_in_bootloader():
 # ---------------------------------------------------------------------------
 
 
-def test_session_preparation_menu_port_defers_login_in_bootloader():
-    """A menu_port console must select the console-server port but then send NO
-    DUT-side key (no CR / username / login / finalise) once a bootloader banner
-    is observed on the DUT serial line."""
-    conn = SSHConsoleConn.__new__(SSHConsoleConn)
-    conn.attach_only = False
-    conn.RETURN = RETURN
-    conn.host = "dut"
-    conn.logger = mock.MagicMock()
-    conn.console_type = "ssh"            # not a "*config" menu type
-    conn.menu_port = 7
-    conn.username = "console_user"
-    conn.password = "console_pw"
-    conn.sonic_username = "admin"
-    conn.sonic_password = ["pw"]
-    conn._read_initial_console = mock.MagicMock(return_value="")
-    conn.select_delay_factor = mock.MagicMock(return_value=1)
-    # write_and_poll() (real, inherited) selects the console-server port; its
-    # read_until_pattern() is stubbed. After port selection the DUT serial shows
-    # an autoboot banner, then stays silent.
-    conn.read_until_pattern = mock.MagicMock(return_value="Selection:")
-    conn.read_channel = mock.MagicMock(side_effect=(
-        ["Press Control-C now to enter Aboot shell\n"] + [""] * 40))
-    conn.write_channel = mock.MagicMock()
-    conn._recover_to_login_prompt = mock.MagicMock()
-    conn.session_preparation_finalise = mock.MagicMock()
-
-    with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn.session_preparation(conn)
-
-    # Only the console-server menu selection may be written -- never a DUT-side CR.
-    assert _written(conn) == ["menu ports" + RETURN, "7" + RETURN], (
-        f"only the console-server port selection may be written, got {_written(conn)!r}")
-    assert RETURN not in _written(conn), "no bare DUT-side wake-up CR may be sent"
-    assert CTRL_C not in _written(conn), "no Ctrl-C may be sent"
-    # The bootloader-safe recovery and the CR-writing finalise must be skipped.
-    conn._recover_to_login_prompt.assert_not_called()
-    conn.session_preparation_finalise.assert_not_called()
-
-
 @pytest.mark.parametrize("banner", [
     "Press Control-C now to enter Aboot shell\n",
     "Hit any key to stop autoboot:  3\n",
@@ -358,48 +318,6 @@ def test_session_preparation_initial_probe_writes_no_key_in_bootloader(banner):
     conn.find_prompt.assert_not_called()
 
 
-def test_session_preparation_menu_port_defers_when_banner_lags_first_read():
-    """Regression guard for residual A: on a menu_port console the autoboot
-    banner may not be in the buffer on the FIRST read after port selection (a
-    single read can land in a countdown gap). login_stage_2 must observe the DUT
-    serial passively over a few reads before risking a wake-up CR, so a lagging
-    bootloader banner still defers login and NO DUT-side key is sent. With the
-    old single-read code the first empty read would have triggered a CR."""
-    conn = SSHConsoleConn.__new__(SSHConsoleConn)
-    conn.attach_only = False
-    conn.RETURN = RETURN
-    conn.host = "dut"
-    conn.logger = mock.MagicMock()
-    conn.console_type = "ssh"            # not a "*config" menu type
-    conn.menu_port = 7
-    conn.username = "console_user"
-    conn.password = "console_pw"
-    conn.sonic_username = "admin"
-    conn.sonic_password = ["pw"]
-    conn._read_initial_console = mock.MagicMock(return_value="")
-    conn.select_delay_factor = mock.MagicMock(return_value=1)
-    conn.read_until_pattern = mock.MagicMock(return_value="Selection:")
-    # First two reads after port selection are empty (countdown gap); the banner
-    # only appears on the third read -- the single-read path would CR before it.
-    conn.read_channel = mock.MagicMock(side_effect=(
-        ["", "", "Hit any key to stop autoboot:  3\n"] + [""] * 40))
-    conn.write_channel = mock.MagicMock()
-    conn._recover_to_login_prompt = mock.MagicMock()
-    conn.session_preparation_finalise = mock.MagicMock()
-
-    with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn.session_preparation(conn)
-
-    # Only the console-server menu selection may be written -- never a DUT-side CR.
-    assert _written(conn) == ["menu ports" + RETURN, "7" + RETURN], (
-        f"only the console-server port selection may be written, got {_written(conn)!r}")
-    assert RETURN not in _written(conn), "no bare DUT-side wake-up CR may be sent"
-    assert CTRL_C not in _written(conn), "no Ctrl-C may be sent"
-    assert getattr(conn, "_bootloader_deferred", False) is True, "must defer login"
-    conn._recover_to_login_prompt.assert_not_called()
-    conn.session_preparation_finalise.assert_not_called()
-
-
 def test_try_session_preparation_writes_no_priming_cr():
     """Fix C: netmiko's BaseConnection._open() calls _try_session_preparation()
     with force_data=True, which writes a bare CR to the channel BEFORE
@@ -418,43 +336,6 @@ def test_try_session_preparation_writes_no_priming_cr():
 
     conn.write_channel.assert_not_called()
     conn.session_preparation.assert_called_once()
-
-
-def test_session_preparation_direct_path_defers_on_bootloader():
-    """Fix B: on a direct (non-menu) console the sonic-password login loop now
-    calls login_stage_2(defer_on_bootloader=True). If login_stage_2 detects a
-    bootloader banner mid-wait (a live autoboot that the earlier
-    _recover_to_login_prompt classification missed) it sets _bootloader_deferred;
-    session_preparation must then return WITHOUT calling
-    session_preparation_finalise() (whose set_base_prompt writes CRs that would
-    abort autoboot)."""
-    conn = SSHConsoleConn.__new__(SSHConsoleConn)
-    conn.attach_only = False
-    conn.RETURN = RETURN
-    conn.logger = mock.MagicMock()
-    conn.console_type = "ssh"          # not a "*config" menu type
-    conn.menu_port = None              # direct path, no menu port
-    conn.username = "console_user:2001"
-    conn.sonic_username = "admin"
-    conn.sonic_password = ["pw1"]
-    conn._read_initial_console = mock.MagicMock(return_value="")
-    conn._recover_to_login_prompt = mock.MagicMock(return_value=False)
-    conn.session_preparation_finalise = mock.MagicMock()
-    conn.write_channel = mock.MagicMock()
-
-    def _defer(**kwargs):
-        assert kwargs.get("defer_on_bootloader") is True, \
-            "direct-path login must pass defer_on_bootloader=True"
-        conn._bootloader_deferred = True
-        return ""
-    conn.login_stage_2 = mock.MagicMock(side_effect=_defer)
-
-    with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn.session_preparation(conn)
-
-    conn.login_stage_2.assert_called_once()
-    conn.session_preparation_finalise.assert_not_called()
-    assert getattr(conn, "_bootloader_deferred", False) is True
 
 
 def test_read_initial_console_bounded_on_silent_console():
