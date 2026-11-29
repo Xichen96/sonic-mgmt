@@ -74,25 +74,27 @@ LOGIN_PWD_PATTERN = r"assword"
 #   a. Read the line without writing, READ_INTERVAL_S between reads, until anything
 #      arrives or max_reads reads pass (DEFAULT_INITIAL_READ_MAX_READS by default). A
 #      "port in use" notice ends the connect; attach_only stops here.
-#   b. *_config types: set the prompt and clear the buffer as in g, then stop.
+#   b. *_config types: set the prompt and clear the buffer as in h, then stop.
 #   c. Raritan: send a CR and wait up to RARITAN_LOGIN_PROMPT_TIMEOUT_S for a login prompt.
-#   d. Menu port: select the line and log in to it with login_stage_2(), as in f.
-#   e. Recover, up to max_attempts times (DEFAULT_RECOVER_MAX_ATTEMPTS by default): watch
-#      the line for PROBE_READ_COUNT reads, READ_INTERVAL_S apart (with wait_for_boot, until
-#      anything arrives or BOOT_SILENCE_S pass). A silent line gets one CR and
-#      PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
+#   d. Menu port: select the line and log in to it with login_stage_2(), as in g.
+#   e. Check for the boot stage with _check_boot_stage(): look for bootloader or boot output
+#      in a's read, then in a watch of the line that writes nothing: PROBE_READ_COUNT reads,
+#      READ_INTERVAL_S apart (with wait_for_boot, until anything arrives or BOOT_SILENCE_S
+#      pass). Boot output fails the login before any key is sent; with wait_for_boot, the
+#      line is read every READ_INTERVAL_S until a login prompt, and a U-Boot prompt is
+#      answered with "boot".
+#   f. Recover, up to max_attempts times (DEFAULT_RECOVER_MAX_ATTEMPTS by default), from
+#      what e read; later attempts first read PROBE_READ_COUNT times. A silent line gets
+#      one CR and PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
 #      READ_INTERVAL_S later, "exit", then a RESPONSE_WAIT_S pause for the login prompt.
-#      Bootloader or boot output seen in a or e fails the login before any key is sent;
-#      with wait_for_boot, the line is read every READ_INTERVAL_S until a login prompt,
-#      and a U-Boot prompt is answered with "boot".
-#   f. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
+#   g. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
 #      a failed login. Each round reads the line, sends a CR until the username goes out,
 #      and pauses READ_INTERVAL_S; boot output goes to the boot stage handling instead of
 #      the CR. After a rejected password, _resync_to_login_prompt() sends
 #      a CR every READ_INTERVAL_S, up to its max_loops times (DEFAULT_RESYNC_MAX_LOOPS by
 #      default), until a fresh login prompt appears.
-#   g. Set the prompt, pause FINALISE_WAIT_S, then clear the read buffer.
+#   h. Set the prompt, pause FINALISE_WAIT_S, then clear the read buffer.
 # On disconnect, cleanup() looks for a SONiC prompt: PROBE_READ_COUNT reads, then
 # PROBE_READ_COUNT CRs, READ_INTERVAL_S apart.
 READ_INTERVAL_S = 0.5
@@ -100,8 +102,8 @@ RESPONSE_WAIT_S = 1
 FINALISE_WAIT_S = 0.3
 RARITAN_LOGIN_PROMPT_TIMEOUT_S = 60
 PROBE_READ_COUNT = 4
-# With wait_for_boot, recovery sends its first CR only after the line has been silent this
-# long: a booting DUT prints within it, a booted one stays silent until woken.
+# With wait_for_boot, the boot check watches a silent line this long before the login's
+# first key: a booting DUT prints within it, a booted one stays silent until woken.
 BOOT_SILENCE_S = 10
 # Default of the constructor's global_delay_factor. Sets the minimum delay factor. It can
 # be overridden to be larger, but not smaller. With fast_cli on, there is no minimum.
