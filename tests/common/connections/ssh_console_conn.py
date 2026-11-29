@@ -75,8 +75,9 @@ LOGIN_PWD_PATTERN = r"assword"
 #   c. Raritan: send a CR and wait up to RARITAN_LOGIN_PROMPT_TIMEOUT_S for a login prompt.
 #   d. Menu port: select the line and log in to it with login_stage_2(), as in f.
 #   e. Recover, up to max_attempts times (DEFAULT_RECOVER_MAX_ATTEMPTS by default): watch
-#      the line for PROBE_READ_COUNT reads, READ_INTERVAL_S apart. A silent line gets one
-#      CR and PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
+#      the line for PROBE_READ_COUNT reads, READ_INTERVAL_S apart (with wait_for_boot, until
+#      anything arrives or BOOT_SILENCE_S pass). A silent line gets one CR and
+#      PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
 #      READ_INTERVAL_S later, "exit", then a RESPONSE_WAIT_S pause for the login prompt.
 #      Bootloader or boot output seen in a or e fails the login before any key is sent;
 #      with wait_for_boot, the line is read every READ_INTERVAL_S until a login prompt.
@@ -94,6 +95,9 @@ RESPONSE_WAIT_S = 1
 FINALISE_WAIT_S = 0.3
 RARITAN_LOGIN_PROMPT_TIMEOUT_S = 60
 PROBE_READ_COUNT = 4
+# With wait_for_boot, recovery sends its first CR only after the line has been silent this
+# long: a booting DUT prints within it, a booted one stays silent until woken.
+BOOT_SILENCE_S = 10
 # Default of the constructor's global_delay_factor. Sets the minimum delay factor. It can
 # be overridden to be larger, but not smaller. With fast_cli on, there is no minimum.
 DEFAULT_DELAY_FACTOR = 1
@@ -391,9 +395,12 @@ class SSHConsoleConn(BaseConsoleConn):
                 # window, ANY keypress (including a bare CR) aborts autoboot and
                 # traps the DUT in the bootloader, so we must observe before nudging.
                 output = ""
-                for _ in range(PROBE_READ_COUNT):
+                probe_reads = int(BOOT_SILENCE_S / READ_INTERVAL_S) if self.wait_for_boot else PROBE_READ_COUNT
+                for _ in range(probe_reads):
                     time.sleep(READ_INTERVAL_S * delay_factor)
                     output += self.read_channel()
+                    if self.wait_for_boot and output.strip():
+                        break
                 # Only if the console stayed silent do we nudge it with a bare CR
                 # (never Ctrl-C) to coax a login prompt to echo. This rests on the
                 # assumption that an active autoboot window REPAINTS its countdown, so a
