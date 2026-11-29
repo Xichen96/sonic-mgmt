@@ -471,6 +471,9 @@ def reboot(duthost, localhost, reboot_type='cold', delay=10,
 
     # if wait_for_ssh flag is False, do not wait for dut to boot up
     if not wait_for_ssh:
+        if console_obj:
+            console_obj.disconnect()
+            logger.info('end: collect console log')
         pool.terminate()
         return
 
@@ -485,6 +488,9 @@ def reboot(duthost, localhost, reboot_type='cold', delay=10,
         raise Exception(f"dut not start: {err}")
 
     if return_after_reconnect:
+        if console_obj:
+            console_obj.disconnect()
+            logger.info('end: collect console log')
         return
 
     logger.info('waiting for switch {} to initialize'.format(hostname))
