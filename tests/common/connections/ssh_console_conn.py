@@ -33,6 +33,8 @@ from paramiko.ssh_exception import SSHException
 # boot-in-progress verbs are line-anchored (re.M) and the "Loading" verb is scoped to
 # kernel/ramdisk loads so shell strings like "reloading"/"Loading configuration" do
 # not match.
+# U-Boot's command prompt: autoboot was stopped, and U-Boot waits there for a command.
+UBOOT_PROMPT_PATTERN = r"^\s*(?:Marvell>>|=>)\s*$"
 BOOTLOADER_BANNER_RE = re.compile(
     r"Press\s+Control[-\s]?C\s+now|"              # Arista Aboot autoboot window ("...now to enter Aboot shell")
     r"Aboot#|"                                    # Arista Aboot shell prompt
@@ -45,7 +47,8 @@ BOOTLOADER_BANNER_RE = re.compile(
     r"ONIE:|"                                     # ONIE installer / rescue (anchored;
                                                   # bare \bONIE\b matches "ONIE Version")
     r"^\s*Booting\b|"                             # boot-in-progress (line-anchored)
-    r"^\s*Loading\s+(?:Linux|initrd|initial\s+ramdisk|kernel|vmlinuz)",  # kernel/ramdisk load
+    r"^\s*Loading\s+(?:Linux|initrd|initial\s+ramdisk|kernel|vmlinuz)|" +  # kernel/ramdisk load
+    UBOOT_PROMPT_PATTERN,                         # U-Boot prompt: autoboot was stopped
     flags=re.I | re.M,
 )
 
@@ -80,7 +83,8 @@ LOGIN_PWD_PATTERN = r"assword"
 #      PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
 #      READ_INTERVAL_S later, "exit", then a RESPONSE_WAIT_S pause for the login prompt.
 #      Bootloader or boot output seen in a or e fails the login before any key is sent;
-#      with wait_for_boot, the line is read every READ_INTERVAL_S until a login prompt.
+#      with wait_for_boot, the line is read every READ_INTERVAL_S until a login prompt,
+#      and a U-Boot prompt is answered with "boot".
 #   f. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
 #      a failed login. Each round reads the line, sends a CR until the username goes out,
@@ -296,11 +300,10 @@ class SSHConsoleConn(BaseConsoleConn):
         # no key is ever sent even when the banner appeared only in that first read.
         if BOOTLOADER_BANNER_RE.search(session_init_msg):
             # In the boot stage (seen in the first read): go to boot stage handling.
-            self._on_boot_stage()
-        # Exit any leftover shell from a previous test so we start at a clean login prompt.
-        if self._recover_to_login_prompt():
-            # In the boot stage (seen while recovering): go to boot stage handling.
-            self._on_boot_stage()
+            self._on_boot_stage(session_init_msg)
+        else:
+            # Exit any leftover shell from a previous test so we start at a clean login prompt.
+            self._recover_to_login_prompt()
         # Attempt all sonic password. A wrong password must not prevent a
         # subsequent correct password in the list from succeeding, so we
         # re-synchronise the terminal back to a fresh "login:" prompt between
@@ -347,22 +350,32 @@ class SSHConsoleConn(BaseConsoleConn):
         time.sleep(FINALISE_WAIT_S * self.select_delay_factor(delay_factor))
         self.clear_buffer()
 
-    def _on_boot_stage(self):
+    def _on_boot_stage(self, boot_text):
         """
         The line shows bootloader or boot output (BOOTLOADER_BANNER_RE), and nothing has been
         written to it. A login expects a booted DUT, so fail without writing: any key could
         stop autoboot. Close the connection at once: a graceful disconnect probes the line
         with CRs. With wait_for_boot, read the line instead, writing nothing, until the DUT
-        shows its login prompt; connect()'s timeout_s bounds the wait.
+        shows its login prompt; connect()'s timeout_s bounds the wait. If autoboot was stopped
+        and U-Boot shows its prompt, send "boot" to resume it.
+
+        boot_text: what the caller read from the line when it saw the boot stage. The wait
+        starts from its last boot output, so it sees a U-Boot prompt already printed (U-Boot
+        prints it once) and ignores a login prompt from before the boot.
         """
         if not self.wait_for_boot:
             self.disconnect(graceful=False)
             raise DutLoginFailed("DUT {} is in its bootloader or booting".format(self.host))
-        output = ""
+        # Only what follows the last boot output counts: an older login prompt may be buffered.
+        output = boot_text[list(BOOTLOADER_BANNER_RE.finditer(boot_text))[-1].start():]
         while not re.search(r"login:\s*$", output, flags=re.I | re.M):
             if not self._connected:
                 # On SSH, a line cut by disconnect() reads as empty instead of failing.
                 raise NetMikoTimeoutException("Disconnected while waiting for the DUT to boot")
+            if re.search(UBOOT_PROMPT_PATTERN, output, flags=re.I | re.M):
+                self.logger.warning("DUT {} is at its U-Boot prompt; sending 'boot'".format(self.host))
+                self.write_channel("boot" + self.RETURN)
+                output = ""
             time.sleep(READ_INTERVAL_S * self.select_delay_factor(None))
             output += self.read_channel()
 
@@ -380,16 +393,9 @@ class SSHConsoleConn(BaseConsoleConn):
 
         Control characters (Ctrl-C / "exit") are only ever sent once a leftover
         SONiC shell prompt has been positively identified. If the console is in
-        a bootloader / boot stage (Arista Aboot, GRUB, U-Boot, ONIE) this method
-        sends nothing and returns, because a Ctrl-C during the bootloader's
-        autoboot window would trap the DUT in the bootloader and abort autoboot.
-
-        Returns:
-            bool: ``True`` if the console was found in a bootloader / boot stage
-            (the login must not go ahead, so the caller does not send any
-            keys -- even a bare CR aborts a "hit any key" autoboot window such as
-            U-Boot's). ``False`` otherwise (login prompt, recovered shell, or an
-            indeterminate state), in which case the normal login flow may proceed.
+        a bootloader / boot stage (Arista Aboot, GRUB, U-Boot, ONIE), this method
+        sends nothing more and goes to the boot stage handling, _on_boot_stage(),
+        as a key during the bootloader's autoboot window could trap the DUT.
         """
         delay_factor = self.select_delay_factor(delay_factor)
         for _ in range(max_attempts):
@@ -420,22 +426,18 @@ class SSHConsoleConn(BaseConsoleConn):
                         output += self.read_channel()
             except Exception as e:
                 self.logger.warning(f"Error probing console state: {e}")
-                return False
+                return
             # Never send Ctrl-C / keys while the DUT is in a bootloader or boot
             # stage: on Arista Aboot the "Press Control-C now to enter Aboot shell"
             # window would trap the DUT at the Aboot# shell and abort autoboot so
-            # SONiC never boots (the same applies to GRUB / U-Boot / ONIE). Signal
-            # the bootloader state to the caller so it does not log in either
-            # (login_stage_2 sends periodic CRs that would abort a "hit any
-            # key to stop autoboot" window such as U-Boot's).
+            # SONiC never boots (the same applies to GRUB / U-Boot / ONIE).
             if BOOTLOADER_BANNER_RE.search(output):
-                self.logger.warning(
-                    "Console is in a bootloader/boot stage; skipping login-prompt "
-                    "recovery to avoid trapping autoboot")
-                return True
+                # In the boot stage (seen while recovering): go to boot stage handling.
+                self._on_boot_stage(output)
+                return
             # Already at a login prompt -> nothing to recover.
             if re.search(r"login:\s*$", output, flags=re.I | re.M):
-                return False
+                return
             # Logged-in shell left over from a previous session -> abort any pending
             # command with Ctrl-C, then log out to return to a clean login prompt.
             if any(re.search(p, output) for p in SONIC_SHELL_PROMPT_PATTERNS):
@@ -449,12 +451,11 @@ class SSHConsoleConn(BaseConsoleConn):
                     time.sleep(RESPONSE_WAIT_S * delay_factor)
                 except Exception as e:
                     self.logger.warning(f"Error sending exit during recovery: {e}")
-                    return False
+                    return
                 continue
             # Unknown / transient state: try once more.
         # Best effort: clear whatever is pending so the login starts clean.
         self.clear_buffer()
-        return False
 
     def _resync_to_login_prompt(self, max_loops=DEFAULT_RESYNC_MAX_LOOPS, delay_factor=None):
         """
@@ -560,7 +561,7 @@ class SSHConsoleConn(BaseConsoleConn):
                 if not user_sent:
                     if BOOTLOADER_BANNER_RE.search(output):
                         # In the boot stage (e.g. the DUT reset after the earlier checks): go to boot stage handling.
-                        self._on_boot_stage()
+                        self._on_boot_stage(output)
                         continue
                     self.write_channel(self.RETURN)
                 time.sleep(READ_INTERVAL_S * delay_factor)

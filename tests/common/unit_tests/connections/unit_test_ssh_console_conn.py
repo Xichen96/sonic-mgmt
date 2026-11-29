@@ -162,9 +162,10 @@ def _written(conn):
 def test_recover_writes_no_key_when_bootloader_detected(banner):
     """No byte (CR or Ctrl-C) may be written once a bootloader banner is seen."""
     conn = _make_console([banner])
+    conn._on_boot_stage = mock.MagicMock()
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        result = SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=4, delay_factor=1)
-    assert result is True, "bootloader/boot stage must be reported to the caller"
+        SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=4, delay_factor=1)
+    conn._on_boot_stage.assert_called_once_with(banner)
     assert _written(conn) == [], (
         f"no key must be written after a bootloader banner, but got {_written(conn)!r} "
         f"-- any keypress (including CR) can abort a 'hit any key' autoboot window"
@@ -175,9 +176,8 @@ def test_recover_silent_console_nudges_with_cr_only():
     """A silent console is nudged with a bare CR, never Ctrl-C."""
     conn = _make_console([])  # channel stays silent forever
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        result = SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=2, delay_factor=1)
+        SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=2, delay_factor=1)
     written = _written(conn)
-    assert result is False
     assert CTRL_C not in written, "Ctrl-C must never be sent to a silent/booting console"
     assert written and all(k == RETURN for k in written), (
         f"silent console must only be nudged with a bare CR, got {written!r}"
@@ -211,7 +211,9 @@ def test_session_preparation_fails_login_in_bootloader():
     conn.console_type = "ssh"  # not a "*config" menu type
     conn.menu_port = None
     conn._read_initial_console = mock.MagicMock(return_value="")
-    conn._recover_to_login_prompt = mock.MagicMock(return_value=True)
+    # Recovery sees the boot stage and goes to boot stage handling.
+    conn._recover_to_login_prompt = mock.MagicMock(
+        side_effect=lambda: SSHConsoleConn._on_boot_stage(conn, "Hit any key to stop autoboot:  2\n"))
     conn.login_stage_2 = mock.MagicMock()
     conn.session_preparation_finalise = mock.MagicMock()
     conn.set_base_prompt = mock.MagicMock()
