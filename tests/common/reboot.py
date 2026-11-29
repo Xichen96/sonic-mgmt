@@ -441,8 +441,12 @@ def reboot(duthost, localhost, reboot_type='cold', delay=10,
 
     # Attach to the DUT console before rebooting, so it is on the line through the boot. The
     # attach does not log in or write to the line; the reboot goes ahead without it if it
-    # does not attach in time.
-    console_obj = collect_console_log(duthost, localhost)
+    # does not attach in time or fails.
+    try:
+        console_obj = collect_console_log(duthost, localhost)
+    except Exception as err:
+        logger.warning(f"Could not attach to the DUT console, rebooting without it: {err}")
+        console_obj = None
 
     # Capture a monotonic timestamp on the test host right before issuing the reboot.
     reboot_start_time = time.monotonic()
