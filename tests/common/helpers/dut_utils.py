@@ -775,7 +775,8 @@ def create_duthost_console(duthost, localhost, conn_graph_facts, creds, attach_o
 
     # console password and sonic_password are lists, which may contain more than one password
     sonicadmin_alt_password = _host_vars.get("ansible_altpassword")
-    sonic_password = [creds['sonicadmin_password'], sonicadmin_alt_password]
+    # An unset alternative password is left out: the login would fail on it.
+    sonic_password = [p for p in (creds['sonicadmin_password'], sonicadmin_alt_password) if p]
 
     if console_type in creds["console_password"]:
         sonic_password.extend(creds["console_password"][console_type])
