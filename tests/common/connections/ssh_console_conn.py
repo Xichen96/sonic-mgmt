@@ -87,6 +87,7 @@ LOGIN_PWD_PATTERN = r"assword"
 #      what e read; later attempts first read PROBE_READ_COUNT times. A silent line gets
 #      one CR and PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
 #      READ_INTERVAL_S later, "exit", then a RESPONSE_WAIT_S pause for the login prompt.
+#      Boot output in what recovery reads is handled as in e.
 #   g. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
 #      a failed login. Each round reads the line, sends a CR until the username goes out,
@@ -428,30 +429,39 @@ class SSHConsoleConn(BaseConsoleConn):
         console test is independent of the previous one's teardown.
 
         Control characters (Ctrl-C / "exit") are only ever sent once a leftover
-        SONiC shell prompt has been positively identified.
+        SONiC shell prompt has been positively identified. Boot output in what it reads
+        goes to the boot stage handling, as the DUT may reset while it recovers.
 
         watched: what _check_boot_stage() read from the line; the first attempt starts from it.
         """
         delay_factor = self.select_delay_factor(delay_factor)
         output = watched
         for attempt in range(max_attempts):
+            # What this attempt reads; _check_boot_stage() already looked at watched.
+            read = ""
             try:
                 if attempt:
                     # Read the console again, without sending anything yet.
-                    output = ""
                     for _ in range(PROBE_READ_COUNT):
                         time.sleep(READ_INTERVAL_S * delay_factor)
-                        output += self.read_channel()
+                        read += self.read_channel()
+                    output = read
                 # Only if the console stayed silent, nudge it with a bare CR (never Ctrl-C)
                 # to coax a login prompt to echo.
                 if not output.strip():
                     self.write_channel(self.RETURN)
                     for _ in range(PROBE_READ_COUNT):
                         time.sleep(READ_INTERVAL_S * delay_factor)
-                        output += self.read_channel()
+                        read += self.read_channel()
+                    output = read
             except Exception as e:
                 self.logger.warning(f"Error probing console state: {e}")
                 return
+            if BOOTLOADER_BANNER_RE.search(read):
+                # In the boot stage (e.g. the DUT reset while recovering): go to boot stage handling.
+                if not self.wait_for_boot:
+                    self._fail_at_boot()
+                output = self._wait_out_boot(read, delay_factor)
             # Already at a login prompt -> nothing to recover.
             if re.search(r"login:\s*$", output, flags=re.I | re.M):
                 return
