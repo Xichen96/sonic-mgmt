@@ -294,9 +294,9 @@ class SSHConsoleConn(BaseConsoleConn):
                                pri_prompt_terminator=r".*login")
         # Check for the boot stage before the login sends its first key. The first read goes
         # with it, as it may hold a one-shot boot banner the line will not show again.
-        if self._check_boot_stage(session_init_msg) is None:
-            # Exit any leftover shell from a previous test so we start at a clean login prompt.
-            self._recover_to_login_prompt()
+        watched = self._check_boot_stage(session_init_msg)
+        # Exit any leftover shell from a previous test so we start at a clean login prompt.
+        self._recover_to_login_prompt(watched)
         # Attempt all sonic password. A wrong password must not prevent a
         # subsequent correct password in the list from succeeding, so we
         # re-synchronise the terminal back to a fresh "login:" prompt between
@@ -346,16 +346,31 @@ class SSHConsoleConn(BaseConsoleConn):
     def _check_boot_stage(self, first_read):
         """
         The boot check before the login sends its first key. Looks for bootloader or boot
-        output (BOOTLOADER_BANNER_RE) in first_read, what session_preparation() read first.
-        Boot output fails the login, _fail_at_boot(), or with wait_for_boot is waited out,
-        _wait_out_boot().
+        output (BOOTLOADER_BANNER_RE) in first_read, what session_preparation() read first,
+        then in a watch of the line that writes nothing: PROBE_READ_COUNT reads,
+        READ_INTERVAL_S apart, or with wait_for_boot until anything arrives or BOOT_SILENCE_S
+        pass. Boot output fails the login, _fail_at_boot(), or with wait_for_boot is waited
+        out, _wait_out_boot().
 
-        Returns what the wait read, or None if first_read shows no boot output.
+        Returns what the watch read, or after a waited-out boot what the wait read, for
+        _recover_to_login_prompt().
         """
         output = first_read
         if not BOOTLOADER_BANNER_RE.search(output):
-            return None
-        # In the boot stage (seen in the first read): go to boot stage handling.
+            delay_factor = self.select_delay_factor(None)
+            reads = int(BOOT_SILENCE_S / READ_INTERVAL_S) if self.wait_for_boot else PROBE_READ_COUNT
+            output = ""
+            try:
+                for _ in range(reads):
+                    time.sleep(READ_INTERVAL_S * delay_factor)
+                    output += self.read_channel()
+                    if self.wait_for_boot and output.strip():
+                        break
+            except Exception as e:
+                self.logger.warning(f"Error watching the console: {e}")
+            if not BOOTLOADER_BANNER_RE.search(output):
+                return output
+        # In the boot stage (seen in the first read or while watching the line): go to boot stage handling.
         if not self.wait_for_boot:
             self._fail_at_boot()
         return self._wait_out_boot(output)
@@ -396,7 +411,7 @@ class SSHConsoleConn(BaseConsoleConn):
             output += self.read_channel()
         return output
 
-    def _recover_to_login_prompt(self, max_attempts=DEFAULT_RECOVER_MAX_ATTEMPTS, delay_factor=None):
+    def _recover_to_login_prompt(self, watched, max_attempts=DEFAULT_RECOVER_MAX_ATTEMPTS, delay_factor=None):
         """
         Ensure the console is at a fresh "login:" prompt before logging in.
 
@@ -413,21 +428,22 @@ class SSHConsoleConn(BaseConsoleConn):
         a bootloader / boot stage (Arista Aboot, GRUB, U-Boot, ONIE), this method
         sends nothing more and goes to the boot stage handling,
         as a key during the bootloader's autoboot window could trap the DUT.
+
+        watched: what _check_boot_stage() read from the line; the first attempt starts from it.
         """
         delay_factor = self.select_delay_factor(delay_factor)
-        for _ in range(max_attempts):
+        output = watched
+        for attempt in range(max_attempts):
             try:
                 # Passively read the console FIRST -- do not send anything yet. If
                 # the DUT is sitting in a bootloader "hit any key to stop autoboot"
                 # window, ANY keypress (including a bare CR) aborts autoboot and
                 # traps the DUT in the bootloader, so we must observe before nudging.
-                output = ""
-                probe_reads = int(BOOT_SILENCE_S / READ_INTERVAL_S) if self.wait_for_boot else PROBE_READ_COUNT
-                for _ in range(probe_reads):
-                    time.sleep(READ_INTERVAL_S * delay_factor)
-                    output += self.read_channel()
-                    if self.wait_for_boot and output.strip():
-                        break
+                if attempt:
+                    output = ""
+                    for _ in range(PROBE_READ_COUNT):
+                        time.sleep(READ_INTERVAL_S * delay_factor)
+                        output += self.read_channel()
                 # Only if the console stayed silent do we nudge it with a bare CR
                 # (never Ctrl-C) to coax a login prompt to echo. This rests on the
                 # assumption that an active autoboot window REPAINTS its countdown, so a

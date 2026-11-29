@@ -132,8 +132,8 @@ def _make_console(read_chunks):
     """Build an SSHConsoleConn with a mocked serial channel.
 
     ``__new__`` bypasses the network-connecting __init__; we attach just the
-    attributes/methods ``_recover_to_login_prompt`` / ``session_preparation``
-    touch. ``read_channel`` yields ``read_chunks`` in order, then "" forever.
+    attributes/methods ``_check_boot_stage`` / ``_recover_to_login_prompt`` /
+    ``session_preparation`` touch. ``read_channel`` yields ``read_chunks`` in order, then "" forever.
     """
     conn = SSHConsoleConn.__new__(SSHConsoleConn)
     conn.attach_only = False
@@ -159,13 +159,13 @@ def _written(conn):
     "GNU GRUB  version 2.06\n",
     "ONIE: Starting ONIE Service Discovery\n",
 ])
-def test_recover_writes_no_key_when_bootloader_detected(banner):
+def test_check_boot_stage_writes_no_key_when_bootloader_detected(banner):
     """No byte (CR or Ctrl-C) may be written once a bootloader banner is seen."""
     conn = _make_console([banner])
     conn._fail_at_boot = mock.MagicMock(side_effect=DutLoginFailed("dut"))
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
         with pytest.raises(DutLoginFailed):
-            SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=4, delay_factor=1)
+            SSHConsoleConn._check_boot_stage(conn, "")
     conn._fail_at_boot.assert_called_once_with()
     assert _written(conn) == [], (
         f"no key must be written after a bootloader banner, but got {_written(conn)!r} "
@@ -177,7 +177,7 @@ def test_recover_silent_console_nudges_with_cr_only():
     """A silent console is nudged with a bare CR, never Ctrl-C."""
     conn = _make_console([])  # channel stays silent forever
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=2, delay_factor=1)
+        SSHConsoleConn._recover_to_login_prompt(conn, "", max_attempts=2, delay_factor=1)
     written = _written(conn)
     assert CTRL_C not in written, "Ctrl-C must never be sent to a silent/booting console"
     assert written and all(k == RETURN for k in written), (
@@ -187,9 +187,9 @@ def test_recover_silent_console_nudges_with_cr_only():
 
 def test_recover_sends_ctrl_c_only_on_leftover_shell():
     """A positively identified leftover shell still gets Ctrl-C + exit recovery."""
-    conn = _make_console(["admin@sonic-dut:~$ \n", "", "", "", "sonic login: \n"])
+    conn = _make_console(["sonic login: \n"])
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=2, delay_factor=1)
+        SSHConsoleConn._recover_to_login_prompt(conn, "admin@sonic-dut:~$ \n", max_attempts=2, delay_factor=1)
     written = _written(conn)
     assert CTRL_C in written, "leftover shell recovery must still send Ctrl-C"
     assert any(w.startswith("exit") for w in written), "recovery must send 'exit'"
@@ -212,8 +212,9 @@ def test_session_preparation_fails_login_in_bootloader():
     conn.console_type = "ssh"  # not a "*config" menu type
     conn.menu_port = None
     conn._read_initial_console = mock.MagicMock(return_value="")
-    # Recovery sees the boot stage and fails the login.
-    conn._recover_to_login_prompt = mock.MagicMock(side_effect=lambda: SSHConsoleConn._fail_at_boot(conn))
+    # The boot check sees the boot stage and fails the login.
+    conn._check_boot_stage = mock.MagicMock(side_effect=lambda first_read: SSHConsoleConn._fail_at_boot(conn))
+    conn._recover_to_login_prompt = mock.MagicMock()
     conn.login_stage_2 = mock.MagicMock()
     conn.session_preparation_finalise = mock.MagicMock()
     conn.set_base_prompt = mock.MagicMock()
@@ -295,7 +296,7 @@ def test_session_preparation_initial_probe_writes_no_key_in_bootloader(banner):
     Netmiko's inherited _test_channel_read() writes RETURN on an empty read; on a
     quiet bootloader "hit any key to stop autoboot" window that CR aborts autoboot
     and traps the DUT. This exercises the REAL initial probe (_read_initial_console)
-    AND the real _recover_to_login_prompt classification -- nothing that writes is
+    AND the real _check_boot_stage classification -- nothing that writes is
     stubbed away -- and asserts session_preparation sends NO DUT-side key while a
     bootloader banner is present, and fails the login.
     """
@@ -375,12 +376,12 @@ def test_session_preparation_fails_when_bootloader_only_in_initial_read():
     """Regression guard for the initial-read classification gap (external review
     Finding 1). A one-shot bootloader banner can appear ONLY in the first console
     read (session_init_msg) and then the line goes silent. Without classifying that
-    first read, _recover_to_login_prompt() re-reads a now-silent line, takes its
+    first read, _check_boot_stage() watches a now-silent line and recovery takes its
     ``not output.strip()`` branch and nudges with a bare CR -- which aborts autoboot
     on U-Boot/ONIE. session_preparation() must classify the initial read and fail
     with ZERO writes. Distinct from
     test_session_preparation_initial_probe_writes_no_key_in_bootloader, which feeds
-    the banner on EVERY read (so _recover_to_login_prompt still sees it)."""
+    the banner on EVERY read (so the watch still sees it)."""
     # Banner is returned exactly once (the first read), then read_channel() -> "" forever.
     conn = _make_console(["Hit any key to stop autoboot:  3\n"])
     conn.host = "dut"
