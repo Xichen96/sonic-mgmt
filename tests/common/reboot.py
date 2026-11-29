@@ -817,42 +817,9 @@ def try_create_dut_console(duthost, localhost, conn_graph_facts, creds, **kwargs
     return dut_console
 
 
-class ConsoleLogReader(object):
-    """Log what the DUT prints on an attached console line until stopped."""
-
-    def __init__(self, console):
-        self.console = console
-        self.stop_event = threading.Event()
-        self.thread = threading.Thread(target=self._read, daemon=True)
-        self.thread.start()
-
-    def _read(self):
-        pending = ""
-        stopped = False
-        while not stopped:
-            stopped = self.stop_event.wait(1)
-            try:
-                pending += self.console.read_channel()
-            except Exception as err:
-                logger.warning(f"Stopped reading the DUT console: {err}")
-                return
-            *lines, pending = pending.split("\n")
-            for line in lines:
-                if line.strip():
-                    logger.info(f"DUT console: {line.rstrip()}")
-        if pending.strip():
-            logger.info(f"DUT console: {pending.rstrip()}")
-
-    def stop(self):
-        self.stop_event.set()
-        self.thread.join(timeout=10)
-        self.console.disconnect()
-        logger.info('end: collect console log')
-
-
 def collect_console_log(duthost, localhost, cancel_event=None):
     """
-    Attach to the DUT console line and log what the DUT prints during reboot.
+    Attach to the DUT console line during reboot.
 
     The attached console does not log in to the DUT and never writes to the line, so it
     cannot interrupt a bootloader autoboot countdown.
@@ -862,7 +829,7 @@ def collect_console_log(duthost, localhost, cancel_event=None):
     at once, so no connection to the console line starts while the DUT boots.
 
     Returns:
-        ConsoleLogReader if attached before the reboot, None otherwise
+        The attached console if attached before the reboot, None otherwise
     """
     conn_graph_facts = get_graph_facts(duthost, localhost, [duthost.hostname])
     if cancel_event is not None and cancel_event.is_set():
@@ -876,14 +843,15 @@ def collect_console_log(duthost, localhost, cancel_event=None):
         dut_console.disconnect()
         return None
     logger.info("start: collect console log")
-    return ConsoleLogReader(dut_console)
+    return dut_console
 
 
 def stop_console_log(console_thread_res):
     # The result can also be ready if the console attached just as the caller stopped waiting.
-    console_log = console_thread_res.get() if console_thread_res.ready() else None
-    if console_log:
-        console_log.stop()
+    console = console_thread_res.get() if console_thread_res.ready() else None
+    if console:
+        console.disconnect()
+        logger.info('end: collect console log')
 
 
 def check_ssh_connection(localhost, host_ip, port, delay, timeout, search_regex):
