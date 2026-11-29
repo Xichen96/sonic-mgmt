@@ -79,9 +79,8 @@ LOGIN_PWD_PATTERN = r"assword"
 #      READ_INTERVAL_S later, "exit", then a RESPONSE_WAIT_S pause for the login prompt.
 #   f. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
-#      a failed login. Until the username goes out, each round watches the line for up to
-#      PROBE_READ_COUNT reads, READ_INTERVAL_S apart, then sends a CR; later rounds read
-#      every READ_INTERVAL_S. After a rejected password, _resync_to_login_prompt() sends
+#      a failed login. Each round reads the line, sends a CR until the username goes out,
+#      and pauses READ_INTERVAL_S. After a rejected password, _resync_to_login_prompt() sends
 #      a CR every READ_INTERVAL_S, up to its max_loops times (DEFAULT_RESYNC_MAX_LOOPS by
 #      default), until a fresh login prompt appears.
 #   g. Set the prompt, pause FINALISE_WAIT_S, then clear the read buffer.
@@ -289,15 +288,6 @@ class SSHConsoleConn(BaseConsoleConn):
                                password=self.password,
                                menu_port=self.menu_port,
                                pri_prompt_terminator=r".*login")
-            if getattr(self, "_bootloader_deferred", False):
-                # login_stage_2() saw a bootloader/boot banner on the DUT serial line
-                # after selecting the menu port and stopped before sending any DUT-side
-                # CR. Defer interactive login so we do not abort a "hit any key to stop
-                # autoboot" window; the caller can then passively monitor the boot.
-                self.logger.warning(
-                    "DUT is in a bootloader/boot stage (menu port); deferring "
-                    "interactive login to avoid interrupting autoboot")
-                return
         # The initial passive read itself may contain a one-shot bootloader/boot banner
         # (e.g. a single "Hit any key to stop autoboot" or ONIE line) that then goes
         # quiet. _recover_to_login_prompt() re-reads from scratch and, on a now-silent
@@ -346,17 +336,6 @@ class SSHConsoleConn(BaseConsoleConn):
                 # password in the list.
                 self._resync_to_login_prompt()
             else:
-                if getattr(self, "_bootloader_deferred", False):
-                    # login_stage_2() saw a bootloader/boot banner on the DUT serial
-                    # line while waiting for the login prompt and stopped before
-                    # sending any wake-up CR. Defer interactive login (mirror the
-                    # menu-port and _recover_to_login_prompt paths) so a "hit any key
-                    # to stop autoboot" window missed by the earlier classification is
-                    # never aborted, and do NOT finalise (set_base_prompt would write).
-                    self.logger.warning(
-                        "DUT is in a bootloader/boot stage (direct console); deferring "
-                        "interactive login to avoid interrupting autoboot")
-                    return
                 break
 
         self.session_preparation_finalise()
