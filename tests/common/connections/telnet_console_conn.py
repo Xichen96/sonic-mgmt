@@ -44,6 +44,8 @@ class TelnetConsoleConn(BaseConsoleConn):
     def __init__(self, **kwargs):
         # Attach to the console line only: no DUT login and no write to the line.
         self.attach_only = kwargs.pop("attach_only", False)
+        # telnet_login() does not look for boot output, so wait_for_boot changes nothing.
+        kwargs.pop("wait_for_boot", None)
         # A telnet console has no console server login: the connection reaches the DUT
         # serial line directly, and telnet_login() tries the DUT passwords on it.
         self.sonic_password = kwargs['sonic_password']

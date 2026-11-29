@@ -12,6 +12,7 @@ from .base_console_conn import (
     DEFAULT_FAST_CLI,
     DutLoginFailed,
     NetMikoAuthenticationException,
+    NetMikoTimeoutException,
 )
 from netmiko.exceptions import ReadTimeout
 from paramiko.ssh_exception import SSHException
@@ -77,7 +78,8 @@ LOGIN_PWD_PATTERN = r"assword"
 #      the line for PROBE_READ_COUNT reads, READ_INTERVAL_S apart. A silent line gets one
 #      CR and PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
 #      READ_INTERVAL_S later, "exit", then a RESPONSE_WAIT_S pause for the login prompt.
-#      Bootloader or boot output seen in a or e fails the login before any key is sent.
+#      Bootloader or boot output seen in a or e fails the login before any key is sent;
+#      with wait_for_boot, the line is read every READ_INTERVAL_S until a login prompt.
 #   f. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
 #      a failed login. Each round reads the line, sends a CR until the username goes out,
@@ -107,6 +109,8 @@ class SSHConsoleConn(BaseConsoleConn):
 
         # Attach to the console line only: no DUT login and no write to the line.
         self.attach_only = kwargs.pop("attach_only", False)
+        # At bootloader or boot output, wait for the DUT's login prompt instead of failing.
+        self.wait_for_boot = kwargs.pop("wait_for_boot", False)
 
         if "console_username" not in kwargs \
                 or "console_password" not in kwargs:
@@ -340,10 +344,19 @@ class SSHConsoleConn(BaseConsoleConn):
         The line shows bootloader or boot output (BOOTLOADER_BANNER_RE), and nothing has been
         written to it. A login expects a booted DUT, so fail without writing: any key could
         stop autoboot. Close the connection at once: a graceful disconnect probes the line
-        with CRs.
+        with CRs. With wait_for_boot, read the line instead, writing nothing, until the DUT
+        shows its login prompt; connect()'s timeout_s bounds the wait.
         """
-        self.disconnect(graceful=False)
-        raise DutLoginFailed("DUT {} is in its bootloader or booting".format(self.host))
+        if not self.wait_for_boot:
+            self.disconnect(graceful=False)
+            raise DutLoginFailed("DUT {} is in its bootloader or booting".format(self.host))
+        output = ""
+        while not re.search(r"login:\s*$", output, flags=re.I | re.M):
+            if not self._connected:
+                # On SSH, a line cut by disconnect() reads as empty instead of failing.
+                raise NetMikoTimeoutException("Disconnected while waiting for the DUT to boot")
+            time.sleep(READ_INTERVAL_S * self.select_delay_factor(None))
+            output += self.read_channel()
 
     def _recover_to_login_prompt(self, max_attempts=DEFAULT_RECOVER_MAX_ATTEMPTS, delay_factor=None):
         """
@@ -365,7 +378,7 @@ class SSHConsoleConn(BaseConsoleConn):
 
         Returns:
             bool: ``True`` if the console was found in a bootloader / boot stage
-            (interactive login must be deferred so the caller does not send any
+            (the login must not go ahead, so the caller does not send any
             keys -- even a bare CR aborts a "hit any key" autoboot window such as
             U-Boot's). ``False`` otherwise (login prompt, recovered shell, or an
             indeterminate state), in which case the normal login flow may proceed.
@@ -401,8 +414,8 @@ class SSHConsoleConn(BaseConsoleConn):
             # stage: on Arista Aboot the "Press Control-C now to enter Aboot shell"
             # window would trap the DUT at the Aboot# shell and abort autoboot so
             # SONiC never boots (the same applies to GRUB / U-Boot / ONIE). Signal
-            # the bootloader state to the caller so it also defers interactive
-            # login (login_stage_2 sends periodic CRs that would abort a "hit any
+            # the bootloader state to the caller so it does not log in either
+            # (login_stage_2 sends periodic CRs that would abort a "hit any
             # key to stop autoboot" window such as U-Boot's).
             if BOOTLOADER_BANNER_RE.search(output):
                 self.logger.warning(

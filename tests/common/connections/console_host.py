@@ -47,7 +47,8 @@ def ConsoleHost(console_type,
                 supervisor_ip=None,
                 slot_num=None,
                 hwsku=None,
-                attach_only=False):
+                attach_only=False,
+                wait_for_boot=False):
     """Connect to a device console.
 
     Args:
@@ -66,17 +67,22 @@ def ConsoleHost(console_type,
         slot_num: the linecard's slot, e.g. "slot3" (linecard only).
         hwsku: the chassis HwSKU; only Arista is supported (linecard only).
         attach_only: attach to the DUT's line without logging in or writing to it (SSH and telnet only).
+        wait_for_boot: at bootloader or boot output, wait for the DUT's login prompt instead of failing;
+            needs timeout_s. Only SSH types look for boot output; the others log in as usual.
 
     Returns:
         The connection, or None if timeout_s is given and the connect times out. Other failures raise.
 
     Raises:
-        ValueError: console_type is not supported, or attach_only is given for a type without it.
+        ValueError: console_type is not supported, attach_only is given for a type without it, or
+            wait_for_boot is given without timeout_s.
     """
     if console_type not in ConsoleTypeMapper:
         raise ValueError("console type {} is not supported yet".format(console_type))
     if attach_only and not issubclass(ConsoleTypeMapper[console_type], (SSHConsoleConn, TelnetConsoleConn)):
         raise ValueError("attach_only is not supported for console type {}".format(console_type))
+    if wait_for_boot and timeout_s is None:
+        raise ValueError("wait_for_boot needs timeout_s")
     params = {
         "console_host": console_host,
         "console_port": console_port,
@@ -91,6 +97,8 @@ def ConsoleHost(console_type,
 
     if attach_only:
         params["attach_only"] = True
+    if wait_for_boot:
+        params["wait_for_boot"] = True
 
     # Add linecard-specific parameters if provided
     if supervisor_ip is not None:

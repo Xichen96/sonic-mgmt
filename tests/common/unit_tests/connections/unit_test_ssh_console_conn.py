@@ -137,6 +137,7 @@ def _make_console(read_chunks):
     """
     conn = SSHConsoleConn.__new__(SSHConsoleConn)
     conn.attach_only = False
+    conn.wait_for_boot = False
     conn.RETURN = RETURN
     conn.logger = mock.MagicMock()
     conn.select_delay_factor = mock.MagicMock(return_value=1)
@@ -204,6 +205,7 @@ def test_session_preparation_fails_login_in_bootloader():
     conn = SSHConsoleConn.__new__(SSHConsoleConn)
     conn.attach_only = False
     conn.host = "dut"
+    conn.wait_for_boot = False
     conn.disconnect = mock.MagicMock()
     conn.logger = mock.MagicMock()
     conn.console_type = "ssh"  # not a "*config" menu type
