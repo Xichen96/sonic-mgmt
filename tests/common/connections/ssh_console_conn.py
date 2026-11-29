@@ -84,7 +84,8 @@ LOGIN_PWD_PATTERN = r"assword"
 #   f. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
 #      a failed login. Each round reads the line, sends a CR until the username goes out,
-#      and pauses READ_INTERVAL_S. After a rejected password, _resync_to_login_prompt() sends
+#      and pauses READ_INTERVAL_S; boot output goes to the boot stage handling instead of
+#      the CR. After a rejected password, _resync_to_login_prompt() sends
 #      a CR every READ_INTERVAL_S, up to its max_loops times (DEFAULT_RESYNC_MAX_LOOPS by
 #      default), until a fresh login prompt appears.
 #   g. Set the prompt, pause FINALISE_WAIT_S, then clear the read buffer.
@@ -310,6 +311,9 @@ class SSHConsoleConn(BaseConsoleConn):
             try:
                 self.login_stage_2(username=self.sonic_username,
                                    password=password)
+            except DutLoginFailed:
+                # The boot stage handling failed the login and closed the line: no retry on it.
+                raise
             except NetMikoAuthenticationException as e:
                 if i == len(self.sonic_password) - 1:
                     raise DutLoginFailed(str(e)) from e
@@ -554,6 +558,10 @@ class SSHConsoleConn(BaseConsoleConn):
                 # Only send blank CR to wake up terminal when still waiting for username prompt;
                 # once username has been sent, stop sending CRs so no empty password arrives before 'Password:' prompt
                 if not user_sent:
+                    if BOOTLOADER_BANNER_RE.search(output):
+                        # In the boot stage (e.g. the DUT reset after the earlier checks): go to boot stage handling.
+                        self._on_boot_stage()
+                        continue
                     self.write_channel(self.RETURN)
                 time.sleep(READ_INTERVAL_S * delay_factor)
                 i += 1
