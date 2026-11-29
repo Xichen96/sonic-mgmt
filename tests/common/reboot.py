@@ -199,6 +199,9 @@ REBOOT_CAUSE_HISTORY_TITLE = ["name", "cause", "time", "user", "comment"]
 # Retry logic config
 MAX_RETRIES = 3
 RETRY_BACKOFF_SECONDS = 15
+# collect_mgmt_config_by_console() logs in after the SSH wait failed, when the DUT may still
+# be booting: each login try waits up to this long for the DUT's login prompt.
+CONSOLE_MGMT_CONFIG_TIMEOUT_S = 60
 
 
 def check_warmboot_finalizer_inactive(duthost):
@@ -803,14 +806,14 @@ def check_determine_reboot_cause_service(dut):
             Current sub-state: {sub_state}"
 
 
-def try_create_dut_console(duthost, localhost, conn_graph_facts, creds, attach_only=False):
+def try_create_dut_console(duthost, localhost, conn_graph_facts, creds, **kwargs):
     try:
-        dut_console = create_duthost_console(duthost, localhost, conn_graph_facts, creds,
-                                             attach_only=attach_only)
+        dut_console = create_duthost_console(duthost, localhost, conn_graph_facts, creds, **kwargs)
     except Exception as err:
         logger.warning(f"Fail to create dut console. Please check console config or if console works or not. {err}")
         return None
-    logger.info("creating dut console succeeds")
+    if dut_console:
+        logger.info("creating dut console succeeds")
     return dut_console
 
 
@@ -965,7 +968,9 @@ def collect_mgmt_config_by_console(duthost, localhost):
     logger.info("Start: collect mgmt config by console")
     creds = creds_on_dut(duthost)
     conn_graph_facts = get_graph_facts(duthost, localhost, [duthost.hostname])
-    dut_console = try_create_dut_console(duthost, localhost, conn_graph_facts, creds)
+    # SSH did not come back in time, so the DUT may still be booting: wait for its login prompt.
+    dut_console = try_create_dut_console(duthost, localhost, conn_graph_facts, creds,
+                                         wait_for_boot=True, timeout_s=CONSOLE_MGMT_CONFIG_TIMEOUT_S)
     if dut_console:
         dut_console.send_command("ip a s eth0")
         dut_console.send_command("show ip int")
