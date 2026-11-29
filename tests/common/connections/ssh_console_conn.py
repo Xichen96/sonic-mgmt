@@ -345,7 +345,7 @@ class SSHConsoleConn(BaseConsoleConn):
         time.sleep(FINALISE_WAIT_S * self.select_delay_factor(delay_factor))
         self.clear_buffer()
 
-    def _check_boot_stage(self, first_read):
+    def _check_boot_stage(self, first_read, delay_factor=None):
         """
         The boot check before the login sends its first key. Looks for bootloader or boot
         output (BOOTLOADER_BANNER_RE) in first_read, what session_preparation() read first,
@@ -358,9 +358,9 @@ class SSHConsoleConn(BaseConsoleConn):
         Returns what the watch read, or after a waited-out boot what the wait read, for
         _recover_to_login_prompt().
         """
+        delay_factor = self.select_delay_factor(delay_factor)
         output = first_read
         if not BOOTLOADER_BANNER_RE.search(output):
-            delay_factor = self.select_delay_factor(None)
             reads = int(BOOT_SILENCE_S / READ_INTERVAL_S) if self.wait_for_boot else PROBE_READ_COUNT
             output = ""
             try:
@@ -376,7 +376,7 @@ class SSHConsoleConn(BaseConsoleConn):
         # In the boot stage (seen in the first read or while watching the line): go to boot stage handling.
         if not self.wait_for_boot:
             self._fail_at_boot()
-        return self._wait_out_boot(output)
+        return self._wait_out_boot(output, delay_factor)
 
     def _fail_at_boot(self):
         """
@@ -388,7 +388,7 @@ class SSHConsoleConn(BaseConsoleConn):
         self.disconnect(graceful=False)
         raise DutLoginFailed("DUT {} is in its bootloader or booting".format(self.host))
 
-    def _wait_out_boot(self, boot_text):
+    def _wait_out_boot(self, boot_text, delay_factor=None):
         """
         With wait_for_boot: the line shows bootloader or boot output (BOOTLOADER_BANNER_RE),
         and nothing has been written to it. Read the line, writing nothing, until the DUT
@@ -400,6 +400,7 @@ class SSHConsoleConn(BaseConsoleConn):
         starts from its last boot output, so it sees a U-Boot prompt already printed (U-Boot
         prints it once) and ignores a login prompt from before the boot.
         """
+        delay_factor = self.select_delay_factor(delay_factor)
         # Only what follows the last boot output counts: an older login prompt may be buffered.
         output = boot_text[list(BOOTLOADER_BANNER_RE.finditer(boot_text))[-1].start():]
         while not re.search(r"login:\s*$", output, flags=re.I | re.M):
@@ -410,7 +411,7 @@ class SSHConsoleConn(BaseConsoleConn):
                 self.logger.warning("DUT {} is at its U-Boot prompt; sending 'boot'".format(self.host))
                 self.write_channel("boot" + self.RETURN)
                 output = ""
-            time.sleep(READ_INTERVAL_S * self.select_delay_factor(None))
+            time.sleep(READ_INTERVAL_S * delay_factor)
             output += self.read_channel()
         return output
 
@@ -579,7 +580,7 @@ class SSHConsoleConn(BaseConsoleConn):
                         # In the boot stage (e.g. the DUT reset after the earlier checks): go to boot stage handling.
                         if not self.wait_for_boot:
                             self._fail_at_boot()
-                        self._wait_out_boot(output)
+                        self._wait_out_boot(output, delay_factor)
                         continue
                     self.write_channel(self.RETURN)
                 time.sleep(READ_INTERVAL_S * delay_factor)
@@ -603,13 +604,14 @@ class SSHConsoleConn(BaseConsoleConn):
         msg = "Login failed: {}".format(self.host)
         raise NetMikoAuthenticationException(msg)
 
-    def _is_at_sonic_prompt(self):
+    def _is_at_sonic_prompt(self, delay_factor=None):
         """
         Check if we're at a SONiC shell prompt by examining the last line in the buffer.
 
         Returns:
             bool: True if at SONiC prompt, False otherwise (including GRUB, ONIE, boot stages, etc.)
         """
+        delay_factor = self.select_delay_factor(delay_factor)
         try:
             # Passively read the console FIRST -- never send a key before we know the
             # state. If the DUT is in a bootloader/boot stage (e.g. a reboot autoboot
@@ -618,7 +620,7 @@ class SSHConsoleConn(BaseConsoleConn):
             output = ""
             for i in range(PROBE_READ_COUNT):
                 if i:
-                    time.sleep(READ_INTERVAL_S)
+                    time.sleep(READ_INTERVAL_S * delay_factor)
                 output += self.read_channel()
             if BOOTLOADER_BANNER_RE.search(output):
                 self.logger.warning(
@@ -627,7 +629,7 @@ class SSHConsoleConn(BaseConsoleConn):
             # Not a bootloader -> elicit the prompt (empty after login) with a CR.
             for _ in range(PROBE_READ_COUNT):
                 self.write_channel(self.RETURN)
-                time.sleep(READ_INTERVAL_S)
+                time.sleep(READ_INTERVAL_S * delay_factor)
                 output += self.read_channel()
         except Exception as e:
             self.logger.warning(f"Error reading channel: {e}, assuming not at SONiC prompt")
