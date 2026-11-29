@@ -711,10 +711,14 @@ def create_linecard_console(supervisor, linecard_duthost, inv_files, creds):
         pytest.skip(f"Linecard console not supported: {str(e)}")
 
 
-def create_duthost_console(duthost, localhost, conn_graph_facts, creds, attach_only=False):  # noqa: F811
+def create_duthost_console(duthost, localhost, conn_graph_facts, creds, attach_only=False,  # noqa: F811
+                           timeout_s=None, attempts=3, wait_for_boot=False):
     """
     With attach_only, attach to the DUT console line without logging in to the DUT or writing
     to the line, e.g. to read what the DUT prints during a reboot. creds is not used then.
+    timeout_s and wait_for_boot are as for ConsoleHost. A login is tried up to attempts times,
+    CONSOLE_RECONNECT_BACKOFF_SECS apart, and an attach once. Returns the console, or None if
+    the last try timed out; if it failed otherwise, raises.
     """
     dut_hostname = duthost.hostname
     console_host = conn_graph_facts['device_console_info'][dut_hostname]['ManagementIp']
@@ -765,6 +769,7 @@ def create_duthost_console(duthost, localhost, conn_graph_facts, creds, attach_o
             console_password=creds["console_password"].get(console_type),
             console_device=console_device,
             console_direct_ssh_port=console_direct_ssh_port,
+            timeout_s=timeout_s,
             attach_only=True,
         )
 
@@ -806,9 +811,9 @@ def create_duthost_console(duthost, localhost, conn_graph_facts, creds, attach_o
         logger.warning(f"Issue trying to clear console port: {e}")
 
     # Set up console host
-    for attempt in range(1, 4):
+    for attempt in range(1, attempts + 1):
         try:
-            return ConsoleHost(
+            console = ConsoleHost(
                 console_type=console_type,
                 console_host=console_host,
                 console_port=console_port,
@@ -818,15 +823,18 @@ def create_duthost_console(duthost, localhost, conn_graph_facts, creds, attach_o
                 console_password=creds["console_password"][console_type],
                 console_device=console_device,
                 console_direct_ssh_port=console_direct_ssh_port,
+                timeout_s=timeout_s,
+                wait_for_boot=wait_for_boot,
             )
+            if console is not None or attempt == attempts:
+                return console
+            logger.warning(f"Attempt {attempt}/{attempts} timed out")
         except Exception as e:
-            logger.warning(f"Attempt {attempt}/3 failed: {e}")
-            # Back off so rapid retries do not trip the DUT serial-getty start limit.
-            if attempt < 3:
-                time.sleep(CONSOLE_RECONNECT_BACKOFF_SECS)
-            continue
-    else:
-        raise Exception("Failed to set up connection to console port. See warning logs for details.")
+            logger.warning(f"Attempt {attempt}/{attempts} failed: {e}")
+            if attempt == attempts:
+                raise Exception("Failed to set up connection to console port. See warning logs for details.")
+        # Back off so rapid retries do not trip the DUT serial-getty start limit.
+        time.sleep(CONSOLE_RECONNECT_BACKOFF_SECS)
 
 
 def creds_on_dut(duthost):
