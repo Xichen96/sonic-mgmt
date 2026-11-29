@@ -300,7 +300,9 @@ class SSHConsoleConn(BaseConsoleConn):
         # no key is ever sent even when the banner appeared only in that first read.
         if BOOTLOADER_BANNER_RE.search(session_init_msg):
             # In the boot stage (seen in the first read): go to boot stage handling.
-            self._on_boot_stage(session_init_msg)
+            if not self.wait_for_boot:
+                self._fail_at_boot()
+            self._wait_out_boot(session_init_msg)
         else:
             # Exit any leftover shell from a previous test so we start at a clean login prompt.
             self._recover_to_login_prompt()
@@ -350,12 +352,20 @@ class SSHConsoleConn(BaseConsoleConn):
         time.sleep(FINALISE_WAIT_S * self.select_delay_factor(delay_factor))
         self.clear_buffer()
 
-    def _on_boot_stage(self, boot_text):
+    def _fail_at_boot(self):
         """
         The line shows bootloader or boot output (BOOTLOADER_BANNER_RE), and nothing has been
         written to it. A login expects a booted DUT, so fail without writing: any key could
         stop autoboot. Close the connection at once: a graceful disconnect probes the line
-        with CRs. With wait_for_boot, read the line instead, writing nothing, until the DUT
+        with CRs.
+        """
+        self.disconnect(graceful=False)
+        raise DutLoginFailed("DUT {} is in its bootloader or booting".format(self.host))
+
+    def _wait_out_boot(self, boot_text):
+        """
+        With wait_for_boot: the line shows bootloader or boot output (BOOTLOADER_BANNER_RE),
+        and nothing has been written to it. Read the line, writing nothing, until the DUT
         shows its login prompt; connect()'s timeout_s bounds the wait. If autoboot was stopped
         and U-Boot shows its prompt, send "boot" to resume it.
 
@@ -363,9 +373,6 @@ class SSHConsoleConn(BaseConsoleConn):
         starts from its last boot output, so it sees a U-Boot prompt already printed (U-Boot
         prints it once) and ignores a login prompt from before the boot.
         """
-        if not self.wait_for_boot:
-            self.disconnect(graceful=False)
-            raise DutLoginFailed("DUT {} is in its bootloader or booting".format(self.host))
         # Only what follows the last boot output counts: an older login prompt may be buffered.
         output = boot_text[list(BOOTLOADER_BANNER_RE.finditer(boot_text))[-1].start():]
         while not re.search(r"login:\s*$", output, flags=re.I | re.M):
@@ -394,7 +401,7 @@ class SSHConsoleConn(BaseConsoleConn):
         Control characters (Ctrl-C / "exit") are only ever sent once a leftover
         SONiC shell prompt has been positively identified. If the console is in
         a bootloader / boot stage (Arista Aboot, GRUB, U-Boot, ONIE), this method
-        sends nothing more and goes to the boot stage handling, _on_boot_stage(),
+        sends nothing more and goes to the boot stage handling,
         as a key during the bootloader's autoboot window could trap the DUT.
         """
         delay_factor = self.select_delay_factor(delay_factor)
@@ -433,7 +440,9 @@ class SSHConsoleConn(BaseConsoleConn):
             # SONiC never boots (the same applies to GRUB / U-Boot / ONIE).
             if BOOTLOADER_BANNER_RE.search(output):
                 # In the boot stage (seen while recovering): go to boot stage handling.
-                self._on_boot_stage(output)
+                if not self.wait_for_boot:
+                    self._fail_at_boot()
+                self._wait_out_boot(output)
                 return
             # Already at a login prompt -> nothing to recover.
             if re.search(r"login:\s*$", output, flags=re.I | re.M):
@@ -561,7 +570,9 @@ class SSHConsoleConn(BaseConsoleConn):
                 if not user_sent:
                     if BOOTLOADER_BANNER_RE.search(output):
                         # In the boot stage (e.g. the DUT reset after the earlier checks): go to boot stage handling.
-                        self._on_boot_stage(output)
+                        if not self.wait_for_boot:
+                            self._fail_at_boot()
+                        self._wait_out_boot(output)
                         continue
                     self.write_channel(self.RETURN)
                 time.sleep(READ_INTERVAL_S * delay_factor)

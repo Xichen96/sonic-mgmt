@@ -162,10 +162,11 @@ def _written(conn):
 def test_recover_writes_no_key_when_bootloader_detected(banner):
     """No byte (CR or Ctrl-C) may be written once a bootloader banner is seen."""
     conn = _make_console([banner])
-    conn._on_boot_stage = mock.MagicMock()
+    conn._fail_at_boot = mock.MagicMock(side_effect=DutLoginFailed("dut"))
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=4, delay_factor=1)
-    conn._on_boot_stage.assert_called_once_with(banner)
+        with pytest.raises(DutLoginFailed):
+            SSHConsoleConn._recover_to_login_prompt(conn, max_attempts=4, delay_factor=1)
+    conn._fail_at_boot.assert_called_once_with()
     assert _written(conn) == [], (
         f"no key must be written after a bootloader banner, but got {_written(conn)!r} "
         f"-- any keypress (including CR) can abort a 'hit any key' autoboot window"
@@ -211,9 +212,8 @@ def test_session_preparation_fails_login_in_bootloader():
     conn.console_type = "ssh"  # not a "*config" menu type
     conn.menu_port = None
     conn._read_initial_console = mock.MagicMock(return_value="")
-    # Recovery sees the boot stage and goes to boot stage handling.
-    conn._recover_to_login_prompt = mock.MagicMock(
-        side_effect=lambda: SSHConsoleConn._on_boot_stage(conn, "Hit any key to stop autoboot:  2\n"))
+    # Recovery sees the boot stage and fails the login.
+    conn._recover_to_login_prompt = mock.MagicMock(side_effect=lambda: SSHConsoleConn._fail_at_boot(conn))
     conn.login_stage_2 = mock.MagicMock()
     conn.session_preparation_finalise = mock.MagicMock()
     conn.set_base_prompt = mock.MagicMock()
