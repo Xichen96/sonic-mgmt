@@ -349,8 +349,9 @@ class SSHConsoleConn(BaseConsoleConn):
         output (BOOTLOADER_BANNER_RE) in first_read, what session_preparation() read first,
         then in a watch of the line that writes nothing: PROBE_READ_COUNT reads,
         READ_INTERVAL_S apart, or with wait_for_boot until anything arrives or BOOT_SILENCE_S
-        pass. Boot output fails the login, _fail_at_boot(), or with wait_for_boot is waited
-        out, _wait_out_boot().
+        pass. A silent watch is taken as no boot stage: an autoboot countdown repaints
+        itself, and a banner printed once shows in first_read. Boot output fails the login,
+        _fail_at_boot(), or with wait_for_boot is waited out, _wait_out_boot().
 
         Returns what the watch read, or after a waited-out boot what the wait read, for
         _recover_to_login_prompt().
@@ -424,10 +425,7 @@ class SSHConsoleConn(BaseConsoleConn):
         console test is independent of the previous one's teardown.
 
         Control characters (Ctrl-C / "exit") are only ever sent once a leftover
-        SONiC shell prompt has been positively identified. If the console is in
-        a bootloader / boot stage (Arista Aboot, GRUB, U-Boot, ONIE), this method
-        sends nothing more and goes to the boot stage handling,
-        as a key during the bootloader's autoboot window could trap the DUT.
+        SONiC shell prompt has been positively identified.
 
         watched: what _check_boot_stage() read from the line; the first attempt starts from it.
         """
@@ -435,23 +433,14 @@ class SSHConsoleConn(BaseConsoleConn):
         output = watched
         for attempt in range(max_attempts):
             try:
-                # Passively read the console FIRST -- do not send anything yet. If
-                # the DUT is sitting in a bootloader "hit any key to stop autoboot"
-                # window, ANY keypress (including a bare CR) aborts autoboot and
-                # traps the DUT in the bootloader, so we must observe before nudging.
                 if attempt:
+                    # Read the console again, without sending anything yet.
                     output = ""
                     for _ in range(PROBE_READ_COUNT):
                         time.sleep(READ_INTERVAL_S * delay_factor)
                         output += self.read_channel()
-                # Only if the console stayed silent do we nudge it with a bare CR
-                # (never Ctrl-C) to coax a login prompt to echo. This rests on the
-                # assumption that an active autoboot window REPAINTS its countdown, so a
-                # fully silent probe window is not one -- true for Aboot and the common
-                # U-Boot countdown. The boundary of that guarantee is a rare U-Boot build
-                # that prints "press any key" once and then waits silently; that case is
-                # caught earlier by classifying session_init_msg in _check_boot_stage(),
-                # before this passive re-read could see only silence.
+                # Only if the console stayed silent, nudge it with a bare CR (never Ctrl-C)
+                # to coax a login prompt to echo.
                 if not output.strip():
                     self.write_channel(self.RETURN)
                     for _ in range(PROBE_READ_COUNT):
@@ -459,16 +448,6 @@ class SSHConsoleConn(BaseConsoleConn):
                         output += self.read_channel()
             except Exception as e:
                 self.logger.warning(f"Error probing console state: {e}")
-                return
-            # Never send Ctrl-C / keys while the DUT is in a bootloader or boot
-            # stage: on Arista Aboot the "Press Control-C now to enter Aboot shell"
-            # window would trap the DUT at the Aboot# shell and abort autoboot so
-            # SONiC never boots (the same applies to GRUB / U-Boot / ONIE).
-            if BOOTLOADER_BANNER_RE.search(output):
-                # In the boot stage (seen while recovering): go to boot stage handling.
-                if not self.wait_for_boot:
-                    self._fail_at_boot()
-                self._wait_out_boot(output)
                 return
             # Already at a login prompt -> nothing to recover.
             if re.search(r"login:\s*$", output, flags=re.I | re.M):
