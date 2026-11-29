@@ -77,6 +77,7 @@ LOGIN_PWD_PATTERN = r"assword"
 #      the line for PROBE_READ_COUNT reads, READ_INTERVAL_S apart. A silent line gets one
 #      CR and PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
 #      READ_INTERVAL_S later, "exit", then a RESPONSE_WAIT_S pause for the login prompt.
+#      Bootloader or boot output seen in a or e fails the login before any key is sent.
 #   f. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
 #      a failed login. Each round reads the line, sends a CR until the username goes out,
@@ -233,16 +234,6 @@ class SSHConsoleConn(BaseConsoleConn):
         # _read_initial_console).
         session_init_msg = self._read_initial_console()
         self.logger.debug(session_init_msg)
-        # Reset the bootloader-deferred signal at the start of every preparation. This is
-        # currently INTERNAL state only: it coordinates the early-returns within
-        # session_preparation()/login_stage_2() and has no external reader today (the reboot
-        # console-log collector attaches with attach_only and never logs in). It is set at any of several
-        # checkpoints that can be the FIRST to observe a boot banner (initial read, menu-port
-        # login, _recover_to_login_prompt, and login_stage_2's mid-wait / final-try) --
-        # defense-in-depth so no single missed classification lets a key reach a
-        # 'hit any key to stop autoboot' window. Kept as an instance flag so a future caller
-        # (e.g. the reboot collector) could detect a deferred boot-stage login if needed.
-        self._bootloader_deferred = False
 
         if re.search(PORT_IN_USE_PATTERN, session_init_msg, flags=re.M):
             console_port = self.username.split(':')[-1]
@@ -292,32 +283,15 @@ class SSHConsoleConn(BaseConsoleConn):
         # (e.g. a single "Hit any key to stop autoboot" or ONIE line) that then goes
         # quiet. _recover_to_login_prompt() re-reads from scratch and, on a now-silent
         # line, nudges with a bare CR -- which aborts autoboot on U-Boot/ONIE. Classify
-        # the first read here and defer immediately if it already shows a boot stage, so
+        # the first read here and stop at once if it already shows a boot stage, so
         # no key is ever sent even when the banner appeared only in that first read.
         if BOOTLOADER_BANNER_RE.search(session_init_msg):
-            self.logger.warning(
-                "Initial console banner shows a bootloader/boot stage; deferring "
-                "interactive login to avoid interrupting autoboot")
-            self._bootloader_deferred = True
-            return
+            # In the boot stage (seen in the first read): go to boot stage handling.
+            self._on_boot_stage()
         # Exit any leftover shell from a previous test so we start at a clean login prompt.
-        # If the DUT is in a bootloader / boot stage, defer interactive login entirely:
-        # login_stage_2() sends periodic CRs while waiting for the username prompt, and on
-        # a "hit any key to stop autoboot" window (e.g. U-Boot) those CRs would abort
-        # autoboot and trap the DUT. Return immediately without attempting login.
         if self._recover_to_login_prompt():
-            self.logger.warning(
-                "DUT is in a bootloader/boot stage; deferring interactive login to "
-                "avoid interrupting autoboot")
-            # Do NOT call session_preparation_finalise() here: it runs set_base_prompt()
-            # -> find_prompt(), which writes RETURN(s) to the console to elicit a prompt.
-            # During a bootloader "hit any key to stop autoboot" window those RETURNs would
-            # abort autoboot and trap the DUT (and find_prompt() would raise since no prompt
-            # exists yet). Return with zero writes so the caller can passively monitor boot.
-            # Mirror the menu-port path: record the deferral so callers can detect the
-            # non-interactive boot stage and avoid later writes that could abort autoboot.
-            self._bootloader_deferred = True
-            return
+            # In the boot stage (seen while recovering): go to boot stage handling.
+            self._on_boot_stage()
         # Attempt all sonic password. A wrong password must not prevent a
         # subsequent correct password in the list from succeeding, so we
         # re-synchronise the terminal back to a fresh "login:" prompt between
@@ -360,6 +334,16 @@ class SSHConsoleConn(BaseConsoleConn):
         # Clear the read buffer
         time.sleep(FINALISE_WAIT_S * self.select_delay_factor(delay_factor))
         self.clear_buffer()
+
+    def _on_boot_stage(self):
+        """
+        The line shows bootloader or boot output (BOOTLOADER_BANNER_RE), and nothing has been
+        written to it. A login expects a booted DUT, so fail without writing: any key could
+        stop autoboot. Close the connection at once: a graceful disconnect probes the line
+        with CRs.
+        """
+        self.disconnect(graceful=False)
+        raise DutLoginFailed("DUT {} is in its bootloader or booting".format(self.host))
 
     def _recover_to_login_prompt(self, max_attempts=DEFAULT_RECOVER_MAX_ATTEMPTS, delay_factor=None):
         """

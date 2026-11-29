@@ -41,6 +41,7 @@ from tests.common.connections.ssh_console_conn import (  # noqa: E402
     BOOTLOADER_BANNER_RE,
     SSHConsoleConn,
 )
+from tests.common.connections.base_console_conn import DutLoginFailed  # noqa: E402
 
 
 # Real bootloader / boot-in-progress banners -- Ctrl-C MUST be suppressed here.
@@ -192,9 +193,9 @@ def test_recover_sends_ctrl_c_only_on_leftover_shell():
     assert any(w.startswith("exit") for w in written), "recovery must send 'exit'"
 
 
-def test_session_preparation_defers_login_in_bootloader():
-    """session_preparation must skip login_stage_2 AND avoid any console write when a
-    bootloader is detected.
+def test_session_preparation_fails_login_in_bootloader():
+    """session_preparation must fail the login without calling login_stage_2 AND avoid
+    any console write when a bootloader is detected.
 
     session_preparation_finalise() -> set_base_prompt() -> find_prompt() writes RETURN(s)
     to the console, which would abort a "hit any key to stop autoboot" window, so the
@@ -202,6 +203,8 @@ def test_session_preparation_defers_login_in_bootloader():
     """
     conn = SSHConsoleConn.__new__(SSHConsoleConn)
     conn.attach_only = False
+    conn.host = "dut"
+    conn.disconnect = mock.MagicMock()
     conn.logger = mock.MagicMock()
     conn.console_type = "ssh"  # not a "*config" menu type
     conn.menu_port = None
@@ -213,14 +216,14 @@ def test_session_preparation_defers_login_in_bootloader():
     conn.find_prompt = mock.MagicMock()
     conn.write_channel = mock.MagicMock()
 
-    SSHConsoleConn.session_preparation(conn)
+    with pytest.raises(DutLoginFailed):
+        SSHConsoleConn.session_preparation(conn)
 
     conn.login_stage_2.assert_not_called()
     conn.session_preparation_finalise.assert_not_called()
     conn.set_base_prompt.assert_not_called()
     conn.find_prompt.assert_not_called()
     conn.write_channel.assert_not_called()
-    assert conn._bootloader_deferred is True
 
 
 # ---------------------------------------------------------------------------
@@ -290,10 +293,12 @@ def test_session_preparation_initial_probe_writes_no_key_in_bootloader(banner):
     and traps the DUT. This exercises the REAL initial probe (_read_initial_console)
     AND the real _recover_to_login_prompt classification -- nothing that writes is
     stubbed away -- and asserts session_preparation sends NO DUT-side key while a
-    bootloader banner is present, and defers login.
+    bootloader banner is present, and fails the login.
     """
     # The autoboot window prints its banner continuously, so every read returns it.
     conn = _make_console([banner] * 60)
+    conn.host = "dut"
+    conn.disconnect = mock.MagicMock()
     conn.console_type = "ssh"            # not a "*config" menu type
     conn.menu_port = None
     conn.username = "console_user:7001"
@@ -305,9 +310,9 @@ def test_session_preparation_initial_probe_writes_no_key_in_bootloader(banner):
     conn.find_prompt = mock.MagicMock()
 
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn.session_preparation(conn)
+        with pytest.raises(DutLoginFailed):
+            SSHConsoleConn.session_preparation(conn)
 
-    assert conn._bootloader_deferred is True, "must defer login in a bootloader state"
     assert _written(conn) == [], (
         f"session_preparation's initial probe must write nothing while a bootloader "
         f"banner is present, but wrote {_written(conn)!r} -- any keypress (including "
@@ -362,18 +367,20 @@ def test_read_initial_console_bounded_on_silent_console():
     assert slept.call_count <= 6
 
 
-def test_session_preparation_defers_when_bootloader_only_in_initial_read():
+def test_session_preparation_fails_when_bootloader_only_in_initial_read():
     """Regression guard for the initial-read classification gap (external review
     Finding 1). A one-shot bootloader banner can appear ONLY in the first console
     read (session_init_msg) and then the line goes silent. Without classifying that
     first read, _recover_to_login_prompt() re-reads a now-silent line, takes its
     ``not output.strip()`` branch and nudges with a bare CR -- which aborts autoboot
-    on U-Boot/ONIE. session_preparation() must classify the initial read and defer
+    on U-Boot/ONIE. session_preparation() must classify the initial read and fail
     with ZERO writes. Distinct from
     test_session_preparation_initial_probe_writes_no_key_in_bootloader, which feeds
     the banner on EVERY read (so _recover_to_login_prompt still sees it)."""
     # Banner is returned exactly once (the first read), then read_channel() -> "" forever.
     conn = _make_console(["Hit any key to stop autoboot:  3\n"])
+    conn.host = "dut"
+    conn.disconnect = mock.MagicMock()
     conn.console_type = "ssh"
     conn.menu_port = None
     conn.username = "console_user:7001"
@@ -385,10 +392,9 @@ def test_session_preparation_defers_when_bootloader_only_in_initial_read():
     conn.find_prompt = mock.MagicMock()
 
     with mock.patch("tests.common.connections.ssh_console_conn.time.sleep"):
-        SSHConsoleConn.session_preparation(conn)
+        with pytest.raises(DutLoginFailed):
+            SSHConsoleConn.session_preparation(conn)
 
-    assert conn._bootloader_deferred is True, \
-        "must defer login when the bootloader banner is only in the first read"
     assert _written(conn) == [], (
         f"must write nothing when the initial read shows a bootloader banner, but "
         f"wrote {_written(conn)!r} -- even a bare CR can abort a 'hit any key' window")
