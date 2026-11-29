@@ -806,31 +806,22 @@ def try_create_dut_console(duthost, localhost, conn_graph_facts, creds, **kwargs
     return dut_console
 
 
-def collect_console_log(duthost, localhost, cancel_event=None):
+def collect_console_log(duthost, localhost):
     """
-    Attach to the DUT console line during reboot.
+    Attach to the DUT console line before a reboot.
 
     The attached console does not log in to the DUT and never writes to the line, so it
-    cannot interrupt a bootloader autoboot countdown.
-
-    The caller should use pool.apply_async().get(timeout=X) to wait for the result and set
-    cancel_event right before it reboots the DUT. A console attached after that is closed
-    at once, so no connection to the console line starts while the DUT boots.
+    cannot interrupt a bootloader autoboot countdown. The attach gets one try of
+    CONSOLE_ATTACH_TIMEOUT_S seconds, so the reboot is not held up.
 
     Returns:
-        The attached console if attached before the reboot, None otherwise
+        The attached console, or None if it did not attach
     """
     conn_graph_facts = get_graph_facts(duthost, localhost, [duthost.hostname])
-    if cancel_event is not None and cancel_event.is_set():
-        return None
     dut_console = try_create_dut_console(duthost, localhost, conn_graph_facts, None, attach_only=True,
                                          timeout_s=CONSOLE_ATTACH_TIMEOUT_S)
     if not dut_console:
         logger.warning("dut console is not ready, we cannot get log by console")
-        return None
-    if cancel_event is not None and cancel_event.is_set():
-        logger.warning("Attached to the dut console after the reboot started, closing it")
-        dut_console.disconnect()
         return None
     logger.info("start: collect console log")
     return dut_console
