@@ -292,18 +292,9 @@ class SSHConsoleConn(BaseConsoleConn):
                                password=self.password,
                                menu_port=self.menu_port,
                                pri_prompt_terminator=r".*login")
-        # The initial passive read itself may contain a one-shot bootloader/boot banner
-        # (e.g. a single "Hit any key to stop autoboot" or ONIE line) that then goes
-        # quiet. _recover_to_login_prompt() re-reads from scratch and, on a now-silent
-        # line, nudges with a bare CR -- which aborts autoboot on U-Boot/ONIE. Classify
-        # the first read here and stop at once if it already shows a boot stage, so
-        # no key is ever sent even when the banner appeared only in that first read.
-        if BOOTLOADER_BANNER_RE.search(session_init_msg):
-            # In the boot stage (seen in the first read): go to boot stage handling.
-            if not self.wait_for_boot:
-                self._fail_at_boot()
-            self._wait_out_boot(session_init_msg)
-        else:
+        # Check for the boot stage before the login sends its first key. The first read goes
+        # with it, as it may hold a one-shot boot banner the line will not show again.
+        if self._check_boot_stage(session_init_msg) is None:
             # Exit any leftover shell from a previous test so we start at a clean login prompt.
             self._recover_to_login_prompt()
         # Attempt all sonic password. A wrong password must not prevent a
@@ -352,6 +343,23 @@ class SSHConsoleConn(BaseConsoleConn):
         time.sleep(FINALISE_WAIT_S * self.select_delay_factor(delay_factor))
         self.clear_buffer()
 
+    def _check_boot_stage(self, first_read):
+        """
+        The boot check before the login sends its first key. Looks for bootloader or boot
+        output (BOOTLOADER_BANNER_RE) in first_read, what session_preparation() read first.
+        Boot output fails the login, _fail_at_boot(), or with wait_for_boot is waited out,
+        _wait_out_boot().
+
+        Returns what the wait read, or None if first_read shows no boot output.
+        """
+        output = first_read
+        if not BOOTLOADER_BANNER_RE.search(output):
+            return None
+        # In the boot stage (seen in the first read): go to boot stage handling.
+        if not self.wait_for_boot:
+            self._fail_at_boot()
+        return self._wait_out_boot(output)
+
     def _fail_at_boot(self):
         """
         The line shows bootloader or boot output (BOOTLOADER_BANNER_RE), and nothing has been
@@ -367,7 +375,8 @@ class SSHConsoleConn(BaseConsoleConn):
         With wait_for_boot: the line shows bootloader or boot output (BOOTLOADER_BANNER_RE),
         and nothing has been written to it. Read the line, writing nothing, until the DUT
         shows its login prompt; connect()'s timeout_s bounds the wait. If autoboot was stopped
-        and U-Boot shows its prompt, send "boot" to resume it.
+        and U-Boot shows its prompt, send "boot" to resume it. Returns what it read, up to the
+        login prompt.
 
         boot_text: what the caller read from the line when it saw the boot stage. The wait
         starts from its last boot output, so it sees a U-Boot prompt already printed (U-Boot
@@ -385,6 +394,7 @@ class SSHConsoleConn(BaseConsoleConn):
                 output = ""
             time.sleep(READ_INTERVAL_S * self.select_delay_factor(None))
             output += self.read_channel()
+        return output
 
     def _recover_to_login_prompt(self, max_attempts=DEFAULT_RECOVER_MAX_ATTEMPTS, delay_factor=None):
         """
@@ -424,7 +434,7 @@ class SSHConsoleConn(BaseConsoleConn):
                 # fully silent probe window is not one -- true for Aboot and the common
                 # U-Boot countdown. The boundary of that guarantee is a rare U-Boot build
                 # that prints "press any key" once and then waits silently; that case is
-                # caught earlier by classifying session_init_msg in session_preparation(),
+                # caught earlier by classifying session_init_msg in _check_boot_stage(),
                 # before this passive re-read could see only silence.
                 if not output.strip():
                     self.write_channel(self.RETURN)
