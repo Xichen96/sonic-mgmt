@@ -12,7 +12,6 @@ from .base_console_conn import (
     DEFAULT_FAST_CLI,
     DutLoginFailed,
     NetMikoAuthenticationException,
-    NetMikoTimeoutException,
 )
 from netmiko.exceptions import ReadTimeout
 from paramiko.ssh_exception import SSHException
@@ -405,9 +404,6 @@ class SSHConsoleConn(BaseConsoleConn):
         # Only what follows the last boot output counts: an older login prompt may be buffered.
         output = boot_text[list(BOOTLOADER_BANNER_RE.finditer(boot_text))[-1].start():]
         while not re.search(r"login:\s*$", output, flags=re.I | re.M):
-            if not self._connected:
-                # On SSH, a line cut by disconnect() reads as empty instead of failing.
-                raise NetMikoTimeoutException("Disconnected while waiting for the DUT to boot")
             if re.search(UBOOT_PROMPT_PATTERN, output, flags=re.I | re.M):
                 self.logger.warning("DUT {} is at its U-Boot prompt; sending 'boot'".format(self.host))
                 self.write_channel("boot" + self.RETURN)

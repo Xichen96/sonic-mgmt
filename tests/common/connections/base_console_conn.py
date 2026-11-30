@@ -269,6 +269,17 @@ class BaseConsoleConn(CiscoBaseConnection):
         # not support config mode for now
         pass
 
+    def read_channel(self):
+        """
+        Override of netmiko's read_channel(). Different: when not connected, after disconnect()
+        or once connect()'s timeout closed the connection, it raises NetMikoTimeoutException.
+        netmiko reads a closed SSH channel as empty, so a connect closed by its timeout would
+        read on until its loops end. Otherwise unchanged.
+        """
+        if not self._connected:
+            raise NetMikoTimeoutException("Disconnected")
+        return super(BaseConsoleConn, self).read_channel()
+
     def cleanup(self):
         super(BaseConsoleConn, self).cleanup()
 
@@ -277,13 +288,14 @@ class BaseConsoleConn(CiscoBaseConnection):
         Override of netmiko's disconnect(). Different: graceful=False closes the connection at
         once without writing to the line (no logout), is safe from another thread even while
         connecting, and opens nothing new until the next connect(). graceful=True runs netmiko's
-        disconnect() as before. Either way, no TCP connection the object opened stays open.
+        disconnect() as before; the object counts as connected until that logout ends, as the
+        logout reads the line. Either way, no TCP connection the object opened stays open,
+        and reading the line then raises.
         """
-        with self._state_lock:
-            self._connected = False
         if graceful:
             super(BaseConsoleConn, self).disconnect()
         with self._state_lock:
+            self._connected = False
             sockets, self._sockets = self._sockets, []
         for sock in sockets:
             # shutdown() ends the connection and wakes any thread blocked on it; close() alone does not.
