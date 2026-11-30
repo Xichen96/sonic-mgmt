@@ -46,7 +46,11 @@ BOOTLOADER_BANNER_RE = re.compile(
     r"ONIE:|"                                     # ONIE installer / rescue (anchored;
                                                   # bare \bONIE\b matches "ONIE Version")
     r"^\s*Booting\b|"                             # boot-in-progress (line-anchored)
-    r"^\s*Loading\s+(?:Linux|initrd|initial\s+ramdisk|kernel|vmlinuz)|" +  # kernel/ramdisk load
+    r"^\s*Loading\s+(?:Linux|initrd|initial\s+ramdisk|kernel|vmlinuz)|"  # kernel/ramdisk load
+    r"^\s*##\s+(?:Loading|Booting)\b|"           # U-Boot image load ("## Loading kernel from FIT Image")
+    r"\bbytes\s+read\s+in\s+\d+\s+ms\b|"         # U-Boot file load ("... bytes read in 14747 ms")
+    r"^\s*Starting\s+kernel\s+\.\.\.|"           # U-Boot hands over to the kernel
+    r"^\s*>\s*Boot\d+:.*\s-\s+run\s|" +          # U-Boot boot menu ("> Boot1: SONiC-OS-... - run ...")
     UBOOT_PROMPT_PATTERN,                         # U-Boot prompt: autoboot was stopped
     flags=re.I | re.M,
 )
@@ -90,8 +94,10 @@ LOGIN_PWD_PATTERN = r"assword"
 #   g. Log in with login_stage_2(), up to max_loops rounds (DEFAULT_LOGIN_MAX_LOOPS by
 #      default): pause RESPONSE_WAIT_S at the start, after sending the username and after
 #      a failed login. Each round reads the line, sends a CR until the username goes out,
-#      and pauses READ_INTERVAL_S; boot output goes to the boot stage handling instead of
-#      the CR. After a rejected password, _resync_to_login_prompt() sends
+#      and pauses READ_INTERVAL_S; until the username goes out, boot output goes to the
+#      boot stage handling before anything else is looked for, as U-Boot output such as
+#      "## Loading" looks like a "# " prompt; a login prompt after it means the DUT has
+#      booted. After a rejected password, _resync_to_login_prompt() sends
 #      a CR every READ_INTERVAL_S, up to its max_loops times (DEFAULT_RESYNC_MAX_LOOPS by
 #      default), until a fresh login prompt appears.
 #   h. Set the prompt, pause FINALISE_WAIT_S, then clear the read buffer.
@@ -544,6 +550,16 @@ class SSHConsoleConn(BaseConsoleConn):
                 output = self.read_channel()
                 return_msg += output
 
+                # Before anything else: U-Boot output such as "## Loading" looks like a "# " prompt.
+                # A login prompt after the last boot output means the DUT has booted: log in as usual.
+                boot = list(BOOTLOADER_BANNER_RE.finditer(output))
+                if not user_sent and boot and not re.search(username_pattern, output[boot[-1].end():], flags=re.I):
+                    # In the boot stage (e.g. the DUT reset after the earlier checks): go to boot stage handling.
+                    if not self.wait_for_boot:
+                        self._fail_at_boot()
+                    self._wait_out_boot(output, delay_factor)
+                    continue
+
                 # Search for username pattern / send username
                 if not user_sent and re.search(username_pattern, output, flags=re.I):
                     self.write_channel(username + self.RETURN)
@@ -582,12 +598,6 @@ class SSHConsoleConn(BaseConsoleConn):
                 # Only send blank CR to wake up terminal when still waiting for username prompt;
                 # once username has been sent, stop sending CRs so no empty password arrives before 'Password:' prompt
                 if not user_sent:
-                    if BOOTLOADER_BANNER_RE.search(output):
-                        # In the boot stage (e.g. the DUT reset after the earlier checks): go to boot stage handling.
-                        if not self.wait_for_boot:
-                            self._fail_at_boot()
-                        self._wait_out_boot(output, delay_factor)
-                        continue
                     self.write_channel(self.RETURN)
                 time.sleep(READ_INTERVAL_S * delay_factor)
                 i += 1
