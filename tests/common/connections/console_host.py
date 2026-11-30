@@ -55,7 +55,7 @@ def ConsoleHost(console_type,
         console_type: how the console is reached, a key of ConsoleTypeMapper.
         sonic_username: DUT login user; None when not logging in (attach_only, console-server config types).
         sonic_password: list of DUT passwords, tried in order (conserver and linecard use the first).
-        timeout_s: seconds allowed to connect; a connect still running then is cut without writing to the
+        timeout_s: seconds allowed to connect; a connect still running then is closed without writing to the
             line. None for no limit.
         console_host: the console server's address (SSH and telnet types).
         console_port: the DUT's port on the console server; how it is used depends on console_type.
