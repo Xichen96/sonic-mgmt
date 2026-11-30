@@ -711,8 +711,8 @@ def create_linecard_console(supervisor, linecard_duthost, inv_files, creds):
         pytest.skip(f"Linecard console not supported: {str(e)}")
 
 
-def create_duthost_console(duthost, localhost, conn_graph_facts, creds, attach_only=False,  # noqa: F811
-                           timeout_s=None, attempts=3, wait_for_boot=False):
+def create_duthost_console(duthost, localhost, conn_graph_facts, creds,  # noqa: F811
+                           timeout_s=None, attempts=3, attach_only=False, wait_for_boot=False):
     """
     With attach_only, attach to the DUT console line without logging in to the DUT or writing
     to the line, e.g. to read what the DUT prints during a reboot. creds is not used then.
