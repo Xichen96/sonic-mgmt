@@ -32,8 +32,6 @@ from paramiko.ssh_exception import SSHException
 # boot-in-progress verbs are line-anchored (re.M) and the "Loading" verb is scoped to
 # kernel/ramdisk loads so shell strings like "reloading"/"Loading configuration" do
 # not match.
-# U-Boot's command prompt: autoboot was stopped, and U-Boot waits there for a command.
-UBOOT_PROMPT_PATTERN = r"^\s*(?:Marvell>>|=>)\s*$"
 BOOTLOADER_BANNER_RE = re.compile(
     r"Press\s+Control[-\s]?C\s+now|"              # Arista Aboot autoboot window ("...now to enter Aboot shell")
     r"Aboot#|"                                    # Arista Aboot shell prompt
@@ -50,8 +48,8 @@ BOOTLOADER_BANNER_RE = re.compile(
     r"^\s*##\s+(?:Loading|Booting)\b|"           # U-Boot image load ("## Loading kernel from FIT Image")
     r"\bbytes\s+read\s+in\s+\d+\s+ms\b|"         # U-Boot file load ("... bytes read in 14747 ms")
     r"^\s*Starting\s+kernel\s+\.\.\.|"           # U-Boot hands over to the kernel
-    r"^\s*>\s*Boot\d+:.*\s-\s+run\s|" +          # U-Boot boot menu ("> Boot1: SONiC-OS-... - run ...")
-    UBOOT_PROMPT_PATTERN,                         # U-Boot prompt: autoboot was stopped
+    r"^\s*>\s*Boot\d+:.*\s-\s+run\s|"            # U-Boot boot menu ("> Boot1: SONiC-OS-... - run ...")
+    r"^\s*(?:Marvell>>|=>)\s*$",                  # U-Boot prompt: autoboot was stopped
     flags=re.I | re.M,
 )
 
@@ -84,8 +82,8 @@ LOGIN_PWD_PATTERN = r"assword"
 #      in a's read, then in a watch of the line that writes nothing: PROBE_READ_COUNT reads,
 #      READ_INTERVAL_S apart (with wait_for_boot, until anything arrives or BOOT_SILENCE_S
 #      pass). Boot output fails the login before any key is sent; with wait_for_boot, the
-#      line is read every READ_INTERVAL_S until a login prompt, and a U-Boot prompt is
-#      answered with "boot".
+#      line is read every READ_INTERVAL_S until a login prompt; a DUT stopped at a
+#      bootloader prompt is left as it is.
 #   f. Recover, up to max_attempts times (DEFAULT_RECOVER_MAX_ATTEMPTS by default), from
 #      what e read; later attempts first read PROBE_READ_COUNT times. A silent line gets
 #      one CR and PROBE_READ_COUNT more reads; a leftover shell gets Ctrl-C and,
@@ -398,22 +396,17 @@ class SSHConsoleConn(BaseConsoleConn):
         """
         With wait_for_boot: the line shows bootloader or boot output (BOOTLOADER_BANNER_RE),
         and nothing has been written to it. Read the line, writing nothing, until the DUT
-        shows its login prompt; connect()'s timeout_s bounds the wait. If autoboot was stopped
-        and U-Boot shows its prompt, send "boot" to resume it. Returns what it read, up to the
-        login prompt.
+        shows its login prompt; connect()'s timeout_s bounds the wait. A DUT stopped at a
+        bootloader prompt is left as it is, and the wait ends with the timeout. Returns what
+        it read, up to the login prompt.
 
         boot_text: what the caller read from the line when it saw the boot stage. The wait
-        starts from its last boot output, so it sees a U-Boot prompt already printed (U-Boot
-        prints it once) and ignores a login prompt from before the boot.
+        starts from its last boot output, so it ignores a login prompt from before the boot.
         """
         delay_factor = self.select_delay_factor(delay_factor)
         # Only what follows the last boot output counts: an older login prompt may be buffered.
         output = boot_text[list(BOOTLOADER_BANNER_RE.finditer(boot_text))[-1].start():]
         while not re.search(r"login:\s*$", output, flags=re.I | re.M):
-            if re.search(UBOOT_PROMPT_PATTERN, output, flags=re.I | re.M):
-                self.logger.warning("DUT {} is at its U-Boot prompt; sending 'boot'".format(self.host))
-                self.write_channel("boot" + self.RETURN)
-                output = ""
             time.sleep(READ_INTERVAL_S * delay_factor)
             output += self.read_channel()
         return output
