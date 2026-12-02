@@ -338,6 +338,8 @@ def test_bgp_peer_shutdown(
                     bgp_packet.show(dump=True),
                 )
 
+            # VALIDATION ONLY: force a syslog rotation between the teardown and the lookup
+            duthost.shell("sudo /usr/sbin/logrotate -f /etc/logrotate.conf", module_ignore_errors=True)
             if not use_vtysh:
                 bgp_session_down_time = wait_for_bgp_down_timestamp(
                     duthost, n0.namespace, n0.ip, timestamp_before_teardown
