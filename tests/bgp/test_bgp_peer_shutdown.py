@@ -328,6 +328,8 @@ def test_bgp_peer_shutdown(
                     pytest.fail("Could not tear down bgp session")
 
             local_pcap_filename = fetch_and_delete_pcap_file(bgp_pcap, constants.log_dir, duthost, request)
+            # VALIDATION ONLY: force a syslog rotation between the teardown and the lookup
+            duthost.shell("sudo /usr/sbin/logrotate -f /etc/logrotate.conf", module_ignore_errors=True)
             bpg_notifications = bgp_notification_packets(local_pcap_filename, is_v6_topo)
             if not bpg_notifications:
                 pytest.fail("No BGP notification packets captured after session teardown")
